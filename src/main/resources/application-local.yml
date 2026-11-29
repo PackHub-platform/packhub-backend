@@ -15,3 +15,7 @@ packhub:
   s3:
     bucket: ${S3_BUCKET:test-bucket} # 실제 이름은 .env에. 공개 저장소라 계정 번호가 든 버킷 이름은 올리지 않는다
     profile: packhub # ~/.aws/credentials의 [packhub] 열쇠를 쓴다. 서버(dev)에는 없어서 EC2 IAM 역할을 쓴다
+  cors:
+    allowed-origins: # 프론트 로컬 개발 서버
+      - http://localhost:3000
+      - http://localhost:3002

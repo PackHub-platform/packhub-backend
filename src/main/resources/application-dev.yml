@@ -9,3 +9,8 @@ packhub:
     expose-code: true # 문자·메일 발송 전이라 프론트·시연이 응답으로 인증번호를 받는다
   s3:
     bucket: ${S3_BUCKET} # 서버 환경 변수로 받는다
+  cors:
+    allowed-origins: # 프론트 개발 배포(Amplify)와, 로컬 프론트에서 개발 서버를 부르는 경우
+      - https://dev.d2oolx4r6dkbnn.amplifyapp.com
+      - http://localhost:3000
+      - http://localhost:3002
