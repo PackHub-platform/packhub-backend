@@ -3,11 +3,13 @@ package com.example.packhub.global.security;
 import com.example.packhub.global.security.jwt.JwtAuthenticationFilter;
 import com.example.packhub.global.security.jwt.JwtProperties;
 import com.example.packhub.global.security.jwt.JwtProvider;
+import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
+import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 import org.springframework.security.config.annotation.web.configurers.AbstractHttpConfigurer;
@@ -16,11 +18,14 @@ import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.authentication.UsernamePasswordAuthenticationFilter;
+import org.springframework.web.cors.CorsConfiguration;
+import org.springframework.web.cors.CorsConfigurationSource;
+import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 @Configuration
 @EnableWebSecurity
 @RequiredArgsConstructor
-@EnableConfigurationProperties(JwtProperties.class)
+@EnableConfigurationProperties({JwtProperties.class, CorsProperties.class})
 public class SecurityConfig {
 
 	/** 로그인 없이 모든 메서드로 열어 두는 경로 */
@@ -48,6 +53,8 @@ public class SecurityConfig {
 	@Bean
 	public SecurityFilterChain securityFilterChain(HttpSecurity http) throws Exception {
 		http
+			// 다른 도메인(프론트)에서 오는 요청을 허용한다. 브라우저의 사전 확인 요청(OPTIONS)이 토큰 검사에 막히지 않도록 Security에서 처리한다
+			.cors(Customizer.withDefaults())
 			// JWT를 헤더로 보내는 API 서버라 쿠키 기반 공격(CSRF) 방어와 폼 로그인·세션이 필요 없다
 			.csrf(AbstractHttpConfigurer::disable)
 			.formLogin(AbstractHttpConfigurer::disable)
@@ -68,6 +75,19 @@ public class SecurityConfig {
 				.authenticationEntryPoint(authenticationEntryPoint)
 				.accessDeniedHandler(accessDeniedHandler));
 		return http.build();
+	}
+
+	/** CORS 규칙. 허용 주소는 프로필별 yml의 packhub.cors.allowed-origins에서 읽는다 */
+	@Bean
+	public CorsConfigurationSource corsConfigurationSource(CorsProperties corsProperties) {
+		CorsConfiguration config = new CorsConfiguration();
+		config.setAllowedOrigins(corsProperties.allowedOrigins());
+		config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
+		config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+		config.setMaxAge(3600L); // 브라우저가 사전 확인 결과를 1시간 기억한다
+		UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+		source.registerCorsConfiguration("/api/**", config);
+		return source;
 	}
 
 	/** 비밀번호 해시. 기본은 BCrypt이고, 저장값 앞에 알고리즘 이름이 붙어 나중에 바꾸기 쉽다 */
