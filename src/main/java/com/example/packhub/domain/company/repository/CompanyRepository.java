@@ -1,5 +1,6 @@
 package com.example.packhub.domain.company.repository;
 
+import com.example.packhub.domain.company.entity.CertificationType;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.entity.CompanyVisibility;
 import jakarta.persistence.LockModeType;
@@ -35,7 +36,9 @@ public interface CompanyRepository extends JpaRepository<Company, Long> {
 	 *
 	 * @param keyword       업체명·업종·생산품목에 쓸 LIKE 패턴('!'로 이스케이프). null이면 검색어 조건 없음
 	 * @param allCategories true면 카테고리 조건 없음
-	 * @param categoryIds   업체의 카테고리(소분류)가 이 중 하나여야 한다
+	 * @param categoryIds   업체의 카테고리(소분류) 중 하나라도 이 안에 있어야 한다
+	 * @param allCertTypes  true면 인증 조건 없음
+	 * @param certTypes     업체의 보유 인증 중 하나라도 이 안에 있어야 한다
 	 */
 	@Query("""
 		SELECT c FROM Company c
@@ -45,8 +48,12 @@ public interface CompanyRepository extends JpaRepository<Company, Long> {
 		  AND (:allCategories = TRUE OR EXISTS (
 		       SELECT 1 FROM CompanyCategory cc
 		       WHERE cc.companyId = c.companyId AND cc.categoryId IN :categoryIds))
+		  AND (:allCertTypes = TRUE OR EXISTS (
+		       SELECT 1 FROM CompanyCertification ct
+		       WHERE ct.companyId = c.companyId AND ct.certType IN :certTypes))
 		""")
 	Page<Company> search(@Param("visibility") CompanyVisibility visibility, @Param("keyword") String keyword,
 		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
+		@Param("allCertTypes") boolean allCertTypes, @Param("certTypes") Collection<CertificationType> certTypes,
 		Pageable pageable);
 }

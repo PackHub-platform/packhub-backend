@@ -1,6 +1,7 @@
 package com.example.packhub.domain.company.service;
 
 import com.example.packhub.domain.business.service.BusinessVerificationService;
+import com.example.packhub.domain.category.entity.Category;
 import com.example.packhub.domain.category.entity.CategoryDomain;
 import com.example.packhub.domain.category.service.CategoryService;
 import com.example.packhub.domain.company.dto.CompanySaveRequest;
@@ -35,7 +36,9 @@ import com.example.packhub.global.error.ErrorCode;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -81,7 +84,7 @@ public class CompanyService {
 		if (companyRepository.existsByMemberIdAndDeletedAtIsNull(memberId)) {
 			throw new BusinessException(ErrorCode.COMPANY_ALREADY_EXISTS);
 		}
-		categoryService.validateSelectable(request.categoryId(), CategoryDomain.COMMON);
+		categoryService.validateSelectable(request.categoryIds(), CategoryDomain.COMMON);
 		validateFiles(memberId, request);
 
 		Long companyId = saveCompany(memberId, request);
@@ -90,16 +93,17 @@ public class CompanyService {
 	}
 
 	/**
-	 * 노출 중인 업체 목록. 검색어·카테고리로 찾고 정렬해서 한 페이지만 돌려준다.
+	 * 노출 중인 업체 목록. 검색어·카테고리·인증으로 찾고 정렬해서 한 페이지만 돌려준다.
 	 *
 	 * @param memberId 로그인한 회원. 로그인하지 않았으면 null이고 favorited는 모두 false다
 	 */
 	public CompanyPageResponse search(CompanySearchRequest request, Long memberId) {
-		boolean allCategories = request.categoryId() == null;
+		boolean allCategories = request.categoryIds().isEmpty();
 		List<Long> categoryIds = allCategories ? List.of()
-			: categoryService.findFilterIds(request.categoryId(), CategoryDomain.COMMON);
+			: categoryService.findFilterIds(request.categoryIds(), CategoryDomain.COMMON);
+		boolean allCertTypes = request.certTypes().isEmpty();
 		Page<Company> page = companyRepository.search(CompanyVisibility.VISIBLE, likePattern(request.keyword()),
-			allCategories, categoryIds,
+			allCategories, categoryIds, allCertTypes, request.certTypes(),
 			PageRequest.of(request.page() - 1, request.size(), request.sort().getSort()));
 
 		Map<Long, CompanyFileResponse> logos = toFileResponses(page.getContent().stream()
@@ -158,7 +162,7 @@ public class CompanyService {
 		companyMemberValidator.validate(memberId);
 		Company company = companyRepository.findForUpdateByMemberIdAndDeletedAtIsNull(memberId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.COMPANY_NOT_FOUND));
-		categoryService.validateSelectable(request.categoryId(), CategoryDomain.COMMON);
+		categoryService.validateSelectable(request.categoryIds(), CategoryDomain.COMMON);
 		validateFiles(memberId, request);
 
 		request.applyTo(company);
@@ -183,18 +187,30 @@ public class CompanyService {
 		List<CompanyImage> images = companyImageRepository.findByCompanyIdOrderBySortOrderAsc(companyId);
 
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndCompanyId(memberId, companyId);
-		return CompanyDetailResponse.of(company, findCategory(companyId), certifications, equipments, images,
+		return CompanyDetailResponse.of(company, findCategories(companyId), certifications, equipments, images,
 			findFiles(company, equipments, images), favorited);
 	}
 
-	/** 업체가 고른 소분류와 그 대분류 이름 */
-	private CompanyDetailResponse.Category findCategory(Long companyId) {
-		return companyCategoryRepository.findFirstByCompanyIdOrderByCompanyCategoryIdAsc(companyId)
-			.flatMap(companyCategory -> categoryService.find(companyCategory.getCategoryId()))
+	/** 업체가 고른 소분류와 그 대분류 이름. 등록할 때 보낸 순서대로다 */
+	private List<CompanyDetailResponse.Category> findCategories(Long companyId) {
+		List<Long> categoryIds = companyCategoryRepository.findByCompanyIdOrderByCompanyCategoryIdAsc(companyId).stream()
+			.map(CompanyCategory::getCategoryId)
+			.toList();
+		Map<Long, Category> categories = categoryService.findAll(categoryIds).stream()
+			.collect(Collectors.toMap(Category::getCategoryId, Function.identity()));
+		Map<Long, Category> parents = categoryService.findAll(categories.values().stream()
+				.map(Category::getParentId)
+				.filter(Objects::nonNull)
+				.distinct()
+				.toList()).stream()
+			.collect(Collectors.toMap(Category::getCategoryId, Function.identity()));
+		return categoryIds.stream()
+			.map(categories::get)
+			.filter(Objects::nonNull)
 			.map(category -> new CompanyDetailResponse.Category(category.getCategoryId(), category.getName(),
 				category.getParentId(),
-				categoryService.find(category.getParentId()).map(parent -> parent.getName()).orElse(null)))
-			.orElse(null);
+				Optional.ofNullable(parents.get(category.getParentId())).map(Category::getName).orElse(null)))
+			.toList();
 	}
 
 	/** 로고·배경사진·설비 사진·포트폴리오·업체 사진의 fileId를 모아 한 번에 조회하고, 조회용 URL을 붙인다 */
@@ -230,7 +246,10 @@ public class CompanyService {
 	}
 
 	private void saveDetails(Long companyId, CompanySaveRequest request) {
-		companyCategoryRepository.save(CompanyCategory.of(companyId, request.categoryId()));
+		companyCategoryRepository.saveAll(request.categoryIds().stream()
+			.distinct()
+			.map(categoryId -> CompanyCategory.of(companyId, categoryId))
+			.toList());
 		saveCertifications(companyId, request.certTypes());
 		saveEquipments(companyId, request.equipments());
 		saveImages(companyId, CompanyImageType.PORTFOLIO, request.portfolioFileIds());
