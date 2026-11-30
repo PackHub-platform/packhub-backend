@@ -207,9 +207,11 @@ class CompanyApiTest {
 		assertThat(saved.getVisibility()).isEqualTo(CompanyVisibility.VISIBLE);
 		assertThat(saved.getDeletedAt()).isNull();
 
+		// 요청은 101, 201, 101. 다른 대분류의 소분류도 같이 고를 수 있고, 중복은 한 번만 저장한다
 		assertThat(companyCategoryRepository.findAll())
 			.extracting(CompanyCategory::getCompanyId, CompanyCategory::getCategoryId)
-			.containsExactly(tuple(saved.getCompanyId(), SUB_CATEGORY));
+			.containsExactly(tuple(saved.getCompanyId(), SUB_CATEGORY),
+				tuple(saved.getCompanyId(), OTHER_PARENT_SUB_CATEGORY));
 
 		// 요청은 HACCP, ISO_9001, HACCP. 중복은 한 번만 저장한다
 		assertThat(sorted(companyCertificationRepository.findAll(), CompanyCertification::getSortOrder))
@@ -363,6 +365,27 @@ class CompanyApiTest {
 	}
 
 	@Test
+	void 카테고리_중_하나라도_고를_수_없으면_400이고_저장하지_않는다() throws Exception {
+		register(company, withCategories(SUB_CATEGORY, PARENT_CATEGORY))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY"));
+
+		assertThat(companyRepository.count()).isZero();
+		assertThat(companyCategoryRepository.count()).isZero();
+	}
+
+	@Test
+	void 카테고리를_하나도_보내지_않으면_400() throws Exception {
+		register(company, withCategories())
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+
+		register(company, minimalBody(SUB_CATEGORY).replace("\"categoryIds\":[%d],".formatted(SUB_CATEGORY), ""))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+	}
+
+	@Test
 	void 목록에_없는_인증_코드는_400() throws Exception {
 		register(company, fullBody().replace("\"ISO_9001\"", "\"NOT_A_CERT\""))
 			.andExpect(status().isBadRequest())
@@ -441,10 +464,14 @@ class CompanyApiTest {
 			.andExpect(jsonPath("$.data.name").value("팩허브 팩토리"))
 			.andExpect(jsonPath("$.data.industry").value("그라비아 연포장"))
 			.andExpect(jsonPath("$.data.products").value("스탠딩파우치, 지퍼파우치"))
-			.andExpect(jsonPath("$.data.category.categoryId").value(101))
-			.andExpect(jsonPath("$.data.category.name").value("삼방봉투"))
-			.andExpect(jsonPath("$.data.category.parentId").value(100))
-			.andExpect(jsonPath("$.data.category.parentName").value("연포장·파우치"))
+			.andExpect(jsonPath("$.data.categories.length()").value(2))
+			.andExpect(jsonPath("$.data.categories[0].categoryId").value(101))
+			.andExpect(jsonPath("$.data.categories[0].name").value("삼방봉투"))
+			.andExpect(jsonPath("$.data.categories[0].parentId").value(100))
+			.andExpect(jsonPath("$.data.categories[0].parentName").value("연포장·파우치"))
+			.andExpect(jsonPath("$.data.categories[1].categoryId").value(201))
+			.andExpect(jsonPath("$.data.categories[1].parentId").value(200))
+			.andExpect(jsonPath("$.data.category").doesNotExist())
 			.andExpect(jsonPath("$.data.addressDetail").value("2층"))
 			.andExpect(jsonPath("$.data.foundedDate").value("2015-03-02"))
 			.andExpect(jsonPath("$.data.employeeCount").value(12))
@@ -588,7 +615,8 @@ class CompanyApiTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.companyId").value(companyId))
 			.andExpect(jsonPath("$.data.name").value("팩허브 패키징"))
-			.andExpect(jsonPath("$.data.category.categoryId").value(OTHER_SUB_CATEGORY))
+			.andExpect(jsonPath("$.data.categories.length()").value(1))
+			.andExpect(jsonPath("$.data.categories[0].categoryId").value(OTHER_SUB_CATEGORY))
 			.andExpect(jsonPath("$.data.addressDetail").doesNotExist())
 			.andExpect(jsonPath("$.data.employeeCount").value(30))
 			.andExpect(jsonPath("$.data.homepageUrl").value("https://packhub.example.com"))
@@ -655,9 +683,10 @@ class CompanyApiTest {
 				start.countDown();
 				assertThat(List.of(first.get(), second.get())).containsExactly(200, 200);
 
-				// updatedBody는 이름 "팩허브 패키징"·인증 2개·설비 1개·사진 1개, fullBody는 "팩허브 팩토리"·인증 2개·설비 2개·사진 3개
+				// updatedBody는 이름 "팩허브 패키징"·카테고리 1개·인증 2개·설비 1개·사진 1개,
+				// fullBody는 "팩허브 팩토리"·카테고리 2개·인증 2개·설비 2개·사진 3개
 				boolean shrunk = companyRepository.findById(companyId).orElseThrow().getName().equals("팩허브 패키징");
-				assertThat(companyCategoryRepository.count()).isEqualTo(1);
+				assertThat(companyCategoryRepository.count()).isEqualTo(shrunk ? 1 : 2);
 				assertThat(companyCertificationRepository.count()).isEqualTo(2);
 				assertThat(companyEquipmentRepository.count()).isEqualTo(shrunk ? 1 : 2);
 				assertThat(companyImageRepository.count()).isEqualTo(shrunk ? 1 : 3);
@@ -815,12 +844,12 @@ class CompanyApiTest {
 		long sub102 = saveCompany("사방 업체", "연포장", "파우치", OTHER_SUB_CATEGORY, "2010-01-01", 10);
 		saveCompany("다른 대분류 업체", "지류", "상자", OTHER_PARENT_SUB_CATEGORY, "2010-01-01", 10);
 
-		mockMvc.perform(get("/api/v1/companies").param("categoryId", String.valueOf(SUB_CATEGORY)))
+		mockMvc.perform(get("/api/v1/companies").param("categoryIds", String.valueOf(SUB_CATEGORY)))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.totalElements").value(1))
 			.andExpect(jsonPath("$.data.content[0].companyId").value(sub101));
 
-		mockMvc.perform(get("/api/v1/companies").param("categoryId", String.valueOf(PARENT_CATEGORY)))
+		mockMvc.perform(get("/api/v1/companies").param("categoryIds", String.valueOf(PARENT_CATEGORY)))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.totalElements").value(2))
 			.andExpect(jsonPath("$.data.content[*].companyId")
@@ -835,7 +864,71 @@ class CompanyApiTest {
 
 		mockMvc.perform(get("/api/v1/companies")
 				.param("keyword", "박스")
-				.param("categoryId", String.valueOf(PARENT_CATEGORY)))
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(1))
+			.andExpect(jsonPath("$.data.content[0].companyId").value(match));
+	}
+
+	@Test
+	void 카테고리를_여러_개_보내면_하나라도_맞는_업체를_찾는다() throws Exception {
+		long sub101 = saveCompany("삼방 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		long sub102 = saveCompany("사방 업체", "연포장", "파우치", OTHER_SUB_CATEGORY, "2010-01-01", 10);
+		long otherParent = saveCompany("다른 대분류 업체", "지류", "상자", OTHER_PARENT_SUB_CATEGORY, "2010-01-01", 10);
+		saveCompany("고르지 않은 업체", "지류", "상자", 301L, "2010-01-01", 10);
+		// 카테고리 두 개를 고른 업체는 둘 다 맞아도 한 번만 나온다
+		long both = saveCompany("두 분류 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		companyCategoryRepository.save(CompanyCategory.of(both, OTHER_PARENT_SUB_CATEGORY));
+
+		// 소분류 101 + 다른 대분류 200(아래 소분류 전체)
+		mockMvc.perform(get("/api/v1/companies")
+				.param("categoryIds", String.valueOf(SUB_CATEGORY), "200"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(3))
+			.andExpect(jsonPath("$.data.content[*].companyId")
+				.value(org.hamcrest.Matchers.contains((int) both, (int) otherParent, (int) sub101)));
+
+		// 대분류 100과 그 아래 소분류 101을 같이 보내도 결과는 대분류 100과 같다
+		mockMvc.perform(get("/api/v1/companies")
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY), String.valueOf(SUB_CATEGORY)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.content[*].companyId")
+				.value(org.hamcrest.Matchers.contains((int) both, (int) sub102, (int) sub101)));
+	}
+
+	@Test
+	void 인증을_여러_개_보내면_하나라도_가진_업체를_찾는다() throws Exception {
+		long haccp = saveCompany("HACCP 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(haccp, CertificationType.HACCP);
+		long iso = saveCompany("ISO 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(iso, CertificationType.ISO_9001, CertificationType.KS);
+		long other = saveCompany("다른 인증 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(other, CertificationType.ISO_14001);
+		saveCompany("인증 없는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+
+		mockMvc.perform(get("/api/v1/companies").param("certTypes", "HACCP", "ISO_9001"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.content[*].companyId")
+				.value(org.hamcrest.Matchers.contains((int) iso, (int) haccp)));
+
+		// 보내지 않으면 인증 조건이 없다
+		mockMvc.perform(get("/api/v1/companies"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(4));
+	}
+
+	@Test
+	void 카테고리와_인증을_같이_보내면_둘_다_맞는_업체만_찾는다() throws Exception {
+		long match = saveCompany("맞는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(match, CertificationType.HACCP);
+		long otherCategory = saveCompany("분류만 다른 업체", "지류", "상자", OTHER_PARENT_SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(otherCategory, CertificationType.HACCP);
+		saveCompany("인증 없는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+
+		mockMvc.perform(get("/api/v1/companies")
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY))
+				.param("certTypes", "HACCP"))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.totalElements").value(1))
 			.andExpect(jsonPath("$.data.content[0].companyId").value(match));
@@ -843,7 +936,11 @@ class CompanyApiTest {
 
 	@Test
 	void 없는_카테고리로_찾으면_400() throws Exception {
-		mockMvc.perform(get("/api/v1/companies").param("categoryId", "999999"))
+		mockMvc.perform(get("/api/v1/companies").param("categoryIds", "999999"))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY"));
+
+		mockMvc.perform(get("/api/v1/companies").param("categoryIds", String.valueOf(SUB_CATEGORY), "999999"))
 			.andExpect(status().isBadRequest())
 			.andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY"));
 	}
@@ -912,7 +1009,7 @@ class CompanyApiTest {
 	@Test
 	void 목록_조회_조건이_잘못되면_400() throws Exception {
 		for (String[] param : new String[][] {{"page", "0"}, {"size", "0"}, {"size", "51"}, {"sort", "POPULAR"},
-			{"categoryId", "abc"}, {"keyword", "가".repeat(51)}}) {
+			{"categoryIds", "abc"}, {"certTypes", "NOT_A_CERT"}, {"keyword", "가".repeat(51)}}) {
 			mockMvc.perform(get("/api/v1/companies").param(param[0], param[1]))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
@@ -984,7 +1081,7 @@ class CompanyApiTest {
 	/** 수정 요청. 등록(fullBody)에서 이름·카테고리·직원 수를 바꾸고, 로고·상세 주소·업체 사진을 빼고, 목록을 줄였다 */
 	private String updatedBody() {
 		return """
-			{"name":"팩허브 패키징","industry":"그라비아 연포장","products":"스탠딩파우치","categoryId":%d,\
+			{"name":"팩허브 패키징","industry":"그라비아 연포장","products":"스탠딩파우치","categoryIds":[%d],\
 			"businessHours":"08:00 - 17:00","contactPhone":"02-1234-5678","address":"경기 안산시 단원구 1",\
 			"representativeName":"홍길동","foundedDate":"2015-03-02","description":"연포장 전문 업체입니다.",\
 			"employeeCount":30,"homepageUrl":"https://packhub.example.com","backgroundFileId":%d,\
@@ -1018,21 +1115,35 @@ class CompanyApiTest {
 	/** 필수값만 채운 요청. 홈페이지·로고·인증·설비·사진은 보내지 않는다 */
 	private String minimalBody(long categoryId) {
 		return """
-			{"name":"팩허브 팩토리","industry":"그라비아 연포장","products":"스탠딩파우치, 지퍼파우치","categoryId":%d,\
+			{"name":"팩허브 팩토리","industry":"그라비아 연포장","products":"스탠딩파우치, 지퍼파우치","categoryIds":[%d],\
 			"businessHours":"09:00 - 18:00","contactPhone":"02-1234-5678","address":"경기 안산시 단원구 1",\
 			"representativeName":"홍길동","foundedDate":"2015-03-02","description":"연포장 전문 업체입니다.","employeeCount":12}\
 			""".formatted(categoryId);
 	}
 
-	/** 선택 항목까지 모두 채운 요청. 인증은 일부러 HACCP을 두 번 넣는다 */
+	/** 필수값만 채우고 카테고리를 여러 개(또는 0개) 보내는 요청 */
+	private String withCategories(long... categoryIds) {
+		String ids = java.util.Arrays.stream(categoryIds).mapToObj(String::valueOf)
+			.collect(java.util.stream.Collectors.joining(","));
+		return minimalBody(SUB_CATEGORY).replace("\"categoryIds\":[%d]".formatted(SUB_CATEGORY),
+			"\"categoryIds\":[" + ids + "]");
+	}
+
+	/** 선택 항목까지 모두 채운 요청. 카테고리는 다른 대분류의 소분류를 섞고 101을, 인증은 HACCP을 일부러 두 번 넣는다 */
 	private String fullBody() {
 		String optional = """
 			,"addressDetail":"2층","logoFileId":%d,"backgroundFileId":%d,"certTypes":["HACCP","ISO_9001","HACCP"],\
 			"equipments":[{"name":"그라비아 인쇄기","imageFileId":%d},{"name":"드라이 라미네이터","imageFileId":%d}],\
 			"portfolioFileIds":[%d,%d],"officeFileIds":[%d]}\
 			""".formatted(logo, background, equipmentImage1, equipmentImage2, portfolioPdf, portfolioImage, officeImage);
-		String minimal = minimalBody(SUB_CATEGORY);
+		String minimal = withCategories(SUB_CATEGORY, OTHER_PARENT_SUB_CATEGORY, SUB_CATEGORY);
 		return minimal.substring(0, minimal.lastIndexOf('}')) + optional;
+	}
+
+	private void saveCertifications(long companyId, CertificationType... certTypes) {
+		for (int i = 0; i < certTypes.length; i++) {
+			companyCertificationRepository.save(CompanyCertification.of(companyId, certTypes[i], i + 1));
+		}
 	}
 
 	private List<CompanyImage> imagesOf(CompanyImageType imageType) {

@@ -22,7 +22,7 @@ public record CompanyDetailResponse(
 	String name,
 	String industry,
 	String products,
-	Category category,
+	List<Category> categories,
 	String businessHours,
 	String contactPhone,
 	String address,
@@ -54,7 +54,7 @@ public record CompanyDetailResponse(
 	}
 
 	/** @param files fileId로 찾을 수 있게 모아 둔 파일 응답. 삭제된 파일은 들어 있지 않다 */
-	public static CompanyDetailResponse of(Company company, Category category,
+	public static CompanyDetailResponse of(Company company, List<Category> categories,
 		List<CompanyCertification> certifications, List<CompanyEquipment> equipments, List<CompanyImage> images,
 		Map<Long, CompanyFileResponse> files, boolean favorited) {
 		return new CompanyDetailResponse(
@@ -62,7 +62,7 @@ public record CompanyDetailResponse(
 			company.getName(),
 			company.getIndustry(),
 			company.getProducts(),
-			category,
+			categories,
 			company.getBusinessHours(),
 			company.getContactPhone(),
 			company.getAddress(),

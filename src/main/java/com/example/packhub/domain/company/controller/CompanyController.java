@@ -47,7 +47,9 @@ public class CompanyController {
 
 	@Operation(summary = "업체 목록 조회 (4-1)",
 		description = "로그인 없이 조회할 수 있다. 삭제했거나 숨김 상태인 업체는 나오지 않는다. "
-			+ "categoryId에 대분류를 보내면 그 아래 소분류 전체에서 찾는다. page는 1부터 시작한다. "
+			+ "categoryIds·certTypes는 여러 개 보낼 수 있고(categoryIds=101&categoryIds=300), 하나라도 맞으면 찾는다. "
+			+ "categoryIds에 대분류를 보내면 그 아래 소분류 전체에서 찾는다. 검색어·카테고리·인증은 모두 맞아야 한다. "
+			+ "page는 1부터 시작한다. "
 			+ "로그인하고 조회하면 저장(관심)한 업체에 favorited가 true로 나온다.")
 	@GetMapping
 	public ApiResponse<CompanyPageResponse> search(

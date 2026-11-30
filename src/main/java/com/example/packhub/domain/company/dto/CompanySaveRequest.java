@@ -5,6 +5,7 @@ import com.example.packhub.domain.company.entity.Company;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
@@ -16,7 +17,7 @@ import java.util.List;
  * 업체 등록·수정 요청. 수정은 받은 값으로 전체를 바꾼다. 필수값은 ERD의 NOT NULL을 따른다.
  * 파일은 먼저 파일 업로드 API로 올리고 여기에는 fileId만 담는다. 목록의 순서가 화면 표시 순서다.
  *
- * @param categoryId       카테고리 소분류 ID (GET /api/v1/categories?domain=COMMON). 지금은 1개만 받는다
+ * @param categoryIds      카테고리 소분류 ID 목록 (GET /api/v1/categories?domain=COMMON). 1개 이상, 중복은 한 번만 저장한다
  * @param certTypes        보유 인증 코드 목록 (GET /api/v1/certification-types). 없으면 빈 배열
  * @param portfolioFileIds 포트폴리오 파일 (용도 COMPANY_PORTFOLIO, PDF 가능)
  * @param officeFileIds    업체 사진 (용도 COMPANY_IMAGE)
@@ -25,7 +26,7 @@ public record CompanySaveRequest(
 	@NotBlank @Size(max = 100) String name,
 	@NotBlank @Size(max = 50) String industry,
 	@NotBlank @Size(max = 255) String products,
-	@NotNull Long categoryId,
+	@NotEmpty List<@NotNull Long> categoryIds,
 	@NotBlank @Size(max = 50) String businessHours,
 	@NotBlank @Size(max = 20) String contactPhone,
 	@NotBlank @Size(max = 255) String address,
