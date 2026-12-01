@@ -217,10 +217,39 @@ class RequestQueryApiTest {
 		Long sibling = create(owner, "삼방봉투", SIBLING_SUB_CATEGORY, 30, true, List.of());
 		create(owner, "다른 대분류", OTHER_PARENT_SUB_CATEGORY, 30, true, List.of());
 
-		mockMvc.perform(get("/api/v1/requests").param("categoryId", String.valueOf(PARENT_CATEGORY)))
+		mockMvc.perform(get("/api/v1/requests").param("categoryIds", String.valueOf(PARENT_CATEGORY)))
 			.andExpect(jsonPath("$.data.content[*].postId").value(contains(sibling.intValue(), sub.intValue())));
-		mockMvc.perform(get("/api/v1/requests").param("categoryId", String.valueOf(SUB_CATEGORY)))
+		mockMvc.perform(get("/api/v1/requests").param("categoryIds", String.valueOf(SUB_CATEGORY)))
 			.andExpect(jsonPath("$.data.content[*].postId").value(contains(sub.intValue())));
+	}
+
+	@Test
+	void 카테고리를_여러_개_보내면_하나라도_맞는_의뢰가_나온다() throws Exception {
+		Long sub = create(owner, "지퍼파우치", SUB_CATEGORY, 30, true, List.of());
+		Long sibling = create(owner, "삼방봉투", SIBLING_SUB_CATEGORY, 30, true, List.of());
+		Long otherParent = create(owner, "다른 대분류", OTHER_PARENT_SUB_CATEGORY, 30, true, List.of());
+
+		// 소분류 하나 + 다른 대분류의 소분류
+		mockMvc.perform(get("/api/v1/requests")
+				.param("categoryIds", String.valueOf(SUB_CATEGORY))
+				.param("categoryIds", String.valueOf(OTHER_PARENT_SUB_CATEGORY)))
+			.andExpect(jsonPath("$.data.content[*].postId")
+				.value(contains(otherParent.intValue(), sub.intValue())));
+		// 대분류와 그 아래 소분류를 같이 보내도 한 번씩만 나온다
+		mockMvc.perform(get("/api/v1/requests")
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY))
+				.param("categoryIds", String.valueOf(SUB_CATEGORY)))
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(sibling.intValue(), sub.intValue())));
+	}
+
+	@Test
+	void 없는_카테고리가_섞이면_400이다() throws Exception {
+		mockMvc.perform(get("/api/v1/requests")
+				.param("categoryIds", String.valueOf(SUB_CATEGORY))
+				.param("categoryIds", "999999"))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY"));
 	}
 
 	@Test

@@ -139,9 +139,9 @@ public class RequestService {
 	 * @param memberId 로그인한 회원. 로그인하지 않았으면 null이고 favorited는 모두 false다
 	 */
 	public RequestPageResponse search(RequestSearchRequest request, Long memberId) {
-		boolean allCategories = request.categoryId() == null;
+		boolean allCategories = request.categoryIds().isEmpty();
 		List<Long> categoryIds = allCategories ? List.of()
-			: categoryService.findFilterIds(request.categoryId(), CategoryDomain.COMMON);
+			: categoryService.findFilterIds(request.categoryIds(), CategoryDomain.COMMON);
 		Page<RequestSummaryResponse> page = postRepository.searchRequests(likePattern(request.keyword()), allCategories,
 			categoryIds, request.sort().name(), LocalDate.now(), PageRequest.of(request.page() - 1, request.size()));
 
