@@ -68,7 +68,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 */
 	@Query(value = """
 		SELECT new com.example.packhub.domain.post.dto.RequestSummaryResponse(
-		       p.postId, p.title, c.industry, c.name, pr.quantity, pr.quantityUnit, pr.desiredDeliveryDate, p.createdAt)
+		       p.postId, p.title, c.companyId, c.industry, c.name, pr.quantity, pr.quantityUnit, pr.desiredDeliveryDate, p.createdAt)
 		FROM Post p
 		JOIN PostRequest pr ON pr.postId = p.postId
 		JOIN Company c ON c.companyId = p.companyId

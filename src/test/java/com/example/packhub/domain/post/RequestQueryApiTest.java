@@ -143,6 +143,7 @@ class RequestQueryApiTest {
 			.andExpect(jsonPath("$.data.content.length()").value(1))
 			.andExpect(jsonPath("$.data.content[0].postId").value(postId))
 			.andExpect(jsonPath("$.data.content[0].title").value("견과류 파우치 제작의뢰"))
+			.andExpect(jsonPath("$.data.content[0].companyId").value(ownerCompanyId))
 			.andExpect(jsonPath("$.data.content[0].industry").value("그라비아 생산지 포장 업체"))
 			.andExpect(jsonPath("$.data.content[0].companyName").value("팩허브 푸드"))
 			.andExpect(jsonPath("$.data.content[0].quantity").value(50000))
