@@ -5,6 +5,7 @@ import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostType;
 import jakarta.validation.constraints.FutureOrPresent;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
@@ -18,14 +19,14 @@ import java.util.List;
  * 파일은 먼저 파일 업로드 API로 올리고 여기에는 fileId만 담는다. 목록의 순서가 화면 표시 순서이고,
  * 사진·문서 구분은 업로드할 때 고른 용도(post-image, post-document)로 정한다.
  *
- * @param categoryId      카테고리 소분류 ID (GET /api/v1/categories?domain=COMMON)
+ * @param categoryIds     카테고리 소분류 ID 목록 (GET /api/v1/categories?domain=COMMON). 1개 이상, 중복은 한 번만 저장한다
  * @param isContactPublic "개인정보 공개" 토글. 끄면 상세에서 의뢰자 정보를 숨긴다
  * @param quantityUnit    수량 단위 (예: 매)
  * @param desiredPrice    희망 가격(원)
  * @param fileIds         첨부자료 (최대 10개). 없으면 빈 배열
  */
 public record RequestSaveRequest(
-	@NotNull Long categoryId,
+	@NotEmpty List<@NotNull Long> categoryIds,
 	@NotBlank @Size(max = 100) String title,
 	@NotBlank @Size(max = 1500) String content,
 	@NotNull Boolean isContactPublic,
@@ -72,7 +73,6 @@ public record RequestSaveRequest(
 			.memberId(memberId)
 			.companyId(companyId)
 			.postType(PostType.REQUEST)
-			.categoryId(categoryId)
 			.title(title)
 			.content(content)
 			.isContactPublic(isContactPublic)
@@ -81,7 +81,7 @@ public record RequestSaveRequest(
 
 	/** 수정. 공통 정보를 바꾼다 (작성자·업체·상태는 그대로) */
 	public void applyTo(Post post) {
-		post.update(categoryId, title, content, isContactPublic);
+		post.update(title, content, isContactPublic);
 	}
 
 	/** 의뢰 전용 정보. Post를 먼저 저장해서 받은 postId를 넣는다 */

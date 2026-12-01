@@ -39,7 +39,7 @@ public class RequestController {
 	private final RequestService requestService;
 
 	@Operation(summary = "의뢰 등록 (5-3)",
-		description = "업체를 등록한 기업회원만 등록할 수 있고, 등록하면 바로 게시(OPEN)된다. 첨부자료 말고 모든 칸이 필수다. "
+		description = "업체를 등록한 기업회원만 등록할 수 있고, 등록하면 바로 게시(OPEN)된다. 첨부자료 말고 모든 칸이 필수다. 카테고리는 categoryIds로 1개 이상 보내고, 하나라도 고를 수 없는 분류면 400 INVALID_CATEGORY다. "
 			+ "첨부는 파일 업로드 API에 post-image(사진) 또는 post-document(문서) 용도로 먼저 올린 뒤 fileIds에 순서대로 보낸다. "
 			+ "담당자 연락처는 보내지 않는다 (상세에서 작성자 회원정보를 보여 준다).")
 	@PostMapping

@@ -38,8 +38,6 @@ public class Post extends BaseTimeEntity {
 	@Column(nullable = false, length = 30)
 	private PostType postType;
 
-	private Long categoryId;
-
 	@Column(nullable = false, length = 100)
 	private String title;
 
@@ -83,12 +81,11 @@ public class Post extends BaseTimeEntity {
 
 	/** 등록. 바로 게시(OPEN)·노출(VISIBLE) 상태, 조회수 0으로 시작한다 */
 	@Builder
-	private Post(Long memberId, Long companyId, PostType postType, Long categoryId, String title, String content,
+	private Post(Long memberId, Long companyId, PostType postType, String title, String content,
 		boolean isContactPublic) {
 		this.memberId = memberId;
 		this.companyId = companyId;
 		this.postType = postType;
-		this.categoryId = categoryId;
 		this.title = title;
 		this.content = content;
 		this.isContactPublic = isContactPublic;
@@ -102,9 +99,8 @@ public class Post extends BaseTimeEntity {
 		return this.memberId.equals(memberId);
 	}
 
-	/** 수정. 작성자·업체·상태·노출 여부는 바꾸지 않는다 */
-	public void update(Long categoryId, String title, String content, boolean isContactPublic) {
-		this.categoryId = categoryId;
+	/** 수정. 작성자·업체·상태·노출 여부는 바꾸지 않는다. 카테고리는 PostCategory에 따로 저장한다 */
+	public void update(String title, String content, boolean isContactPublic) {
 		this.title = title;
 		this.content = content;
 		this.isContactPublic = isContactPublic;

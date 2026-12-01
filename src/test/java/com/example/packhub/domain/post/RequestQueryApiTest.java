@@ -20,6 +20,7 @@ import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.dto.RequestSaveRequest;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
+import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.domain.post.service.RequestService;
@@ -90,6 +91,9 @@ class RequestQueryApiTest {
 	private PostAttachmentRepository postAttachmentRepository;
 
 	@Autowired
+	private PostCategoryRepository postCategoryRepository;
+
+	@Autowired
 	private CompanyRepository companyRepository;
 
 	@Autowired
@@ -127,6 +131,7 @@ class RequestQueryApiTest {
 	void cleanUp() {
 		favoriteRepository.deleteAllInBatch();
 		postAttachmentRepository.deleteAllInBatch();
+		postCategoryRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -244,6 +249,23 @@ class RequestQueryApiTest {
 	}
 
 	@Test
+	void 카테고리를_여러_개_고른_의뢰는_그중_하나로도_찾아지고_둘_다_맞아도_한_번만_나온다() throws Exception {
+		Long both = requestService.create(owner, saveRequest(List.of(SUB_CATEGORY, OTHER_PARENT_SUB_CATEGORY))).postId();
+
+		mockMvc.perform(get("/api/v1/requests").param("categoryIds", String.valueOf(OTHER_PARENT_SUB_CATEGORY)))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(both.intValue())));
+		mockMvc.perform(get("/api/v1/requests")
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY))
+				.param("categoryIds", String.valueOf(OTHER_PARENT_SUB_CATEGORY)))
+			.andExpect(jsonPath("$.data.totalElements").value(1))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(both.intValue())));
+		// 상세에는 고른 순서대로 나온다
+		mockMvc.perform(get("/api/v1/requests/{postId}", both))
+			.andExpect(jsonPath("$.data.categories[*].categoryId")
+				.value(contains((int) SUB_CATEGORY, (int) OTHER_PARENT_SUB_CATEGORY)));
+	}
+
+	@Test
 	void 없는_카테고리가_섞이면_400이다() throws Exception {
 		mockMvc.perform(get("/api/v1/requests")
 				.param("categoryIds", String.valueOf(SUB_CATEGORY))
@@ -279,7 +301,11 @@ class RequestQueryApiTest {
 			.andExpect(jsonPath("$.data.postId").value(postId))
 			.andExpect(jsonPath("$.data.title").value("견과류 파우치 제작의뢰"))
 			.andExpect(jsonPath("$.data.status").value("OPEN"))
-			.andExpect(jsonPath("$.data.categoryId").value(SUB_CATEGORY))
+			.andExpect(jsonPath("$.data.categories.length()").value(1))
+			.andExpect(jsonPath("$.data.categories[0].categoryId").value(SUB_CATEGORY))
+			.andExpect(jsonPath("$.data.categories[0].name").value("지퍼파우치"))
+			.andExpect(jsonPath("$.data.categories[0].parentId").value(PARENT_CATEGORY))
+			.andExpect(jsonPath("$.data.categories[0].parentName").value("연포장·파우치"))
 			.andExpect(jsonPath("$.data.isMine").value(false))
 			.andExpect(jsonPath("$.data.writer.companyId").value(ownerCompanyId))
 			.andExpect(jsonPath("$.data.writer.name").value("팩허브 푸드"))
@@ -393,7 +419,7 @@ class RequestQueryApiTest {
 	private Long create(Long memberId, String title, long categoryId, int deliveryDays, boolean isContactPublic,
 		List<Long> fileIds) {
 		LocalDate deliveryDate = LocalDate.now().plusDays(deliveryDays);
-		return requestService.create(memberId, new RequestSaveRequest(categoryId, title, "상세정보입니다.",
+		return requestService.create(memberId, new RequestSaveRequest(List.of(categoryId), title, "상세정보입니다.",
 			isContactPublic, "지퍼 파우치", 50000, "매", 6500000L, "지퍼스탠딩 파우치", "견과류 100g",
 			"160mm x 230mm, 밑지 80mm", "총 104u", "앞면 6도 뒷면 6도", "PET 12u, VMPET 12u, PE 80u", "제공 가능",
 			"제공 가능", deliveryDate, deliveryDate, "경기 파주", "1회 일괄 납품", "부가세·운송비 별도", "협의 가능",
@@ -430,4 +456,14 @@ class RequestQueryApiTest {
 		return fileRepository.save(File.register(uploaderId, "원본." + extension, storageKey, contentType, 1024))
 			.getFileId();
 	}
+
+	/** 카테고리만 정해서 나머지 칸은 채운 등록 요청 */
+	private RequestSaveRequest saveRequest(List<Long> categoryIds) {
+		LocalDate deliveryDate = LocalDate.now().plusDays(30);
+		return new RequestSaveRequest(categoryIds, "여러 카테고리 의뢰", "상세정보입니다.", true, "지퍼 파우치", 50000, "매",
+			6500000L, "지퍼스탠딩 파우치", "견과류 100g", "160mm x 230mm, 밑지 80mm", "총 104u", "앞면 6도 뒷면 6도",
+			"PET 12u, VMPET 12u, PE 80u", "제공 가능", "제공 가능", deliveryDate, deliveryDate, "경기 파주", "1회 일괄 납품",
+			"부가세·운송비 별도", "협의 가능", List.of());
+	}
+
 }

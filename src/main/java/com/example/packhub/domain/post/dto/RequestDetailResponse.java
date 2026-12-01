@@ -15,6 +15,7 @@ import java.util.List;
  * 의뢰 상세 (피그마 5-2, 내 글이면 5-5). 수정 화면도 이 응답으로 불러온다.
  * 의뢰 칸들은 등록 요청(RequestSaveRequest)과 같은 이름으로 한 층에 둔다.
  *
+ * @param categories 고른 소분류와 그 대분류. 등록할 때 보낸 순서대로다
  * @param isMine  로그인한 회원이 쓴 글이면 true (수정·삭제 버튼 표시)
  * @param favorited 로그인한 회원이 관심으로 저장했으면 true. 로그인하지 않았으면 false
  * @param writer  작성 업체 (업체 등록 정보)
@@ -25,7 +26,7 @@ public record RequestDetailResponse(
 	String title,
 	String content,
 	PostStatus status,
-	Long categoryId,
+	List<Category> categories,
 	LocalDateTime createdAt,
 	LocalDateTime closedAt,
 	boolean isMine,
@@ -52,6 +53,10 @@ public record RequestDetailResponse(
 	String paymentTerms,
 	List<Attachment> attachments
 ) {
+
+	/** 글이 고른 소분류와 그 대분류 (업체 상세의 categories와 같은 모양) */
+	public record Category(Long categoryId, String name, Long parentId, String parentName) {
+	}
 
 	/** 작성 업체. 업체명을 누르면 companyId로 업체 상세에 간다 */
 	public record Writer(Long memberId, Long companyId, String name, String industry) {
@@ -83,10 +88,10 @@ public record RequestDetailResponse(
 		}
 	}
 
-	public static RequestDetailResponse of(Post post, PostRequest detail, boolean isMine, boolean favorited, Writer writer,
+	public static RequestDetailResponse of(Post post, PostRequest detail, List<Category> categories, boolean isMine, boolean favorited, Writer writer,
 		Contact contact, List<Attachment> attachments) {
 		return new RequestDetailResponse(post.getPostId(), post.getTitle(), post.getContent(), post.getStatus(),
-			post.getCategoryId(), post.getCreatedAt(), post.getClosedAt(), isMine, favorited, writer, contact,
+			categories, post.getCreatedAt(), post.getClosedAt(), isMine, favorited, writer, contact,
 			detail.getItem(), detail.getQuantity(), detail.getQuantityUnit(), detail.getDesiredPrice(),
 			detail.getPackageType(), detail.getContents(), detail.getSpec(), detail.getMaterialThickness(),
 			detail.getPrintSpec(), detail.getMaterialComposition(), detail.getArtworkProvided(),
