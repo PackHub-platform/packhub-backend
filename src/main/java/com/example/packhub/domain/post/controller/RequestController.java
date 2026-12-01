@@ -51,7 +51,7 @@ public class RequestController {
 
 	@Operation(summary = "의뢰 목록 조회 (5-1)",
 		description = "로그인 없이 조회할 수 있다. 게시 중(OPEN)인 의뢰만 나오고 마감·숨김·삭제된 의뢰는 나오지 않는다. "
-			+ "검색어는 의뢰 제목·업체명에서 찾는다. categoryId에 대분류를 보내면 그 아래 소분류 전체에서 찾는다. "
+			+ "검색어는 의뢰 제목·업체명에서 찾는다. categoryIds는 여러 개 보낼 수 있고(categoryIds=100&categoryIds=201) 하나라도 맞으면 찾는다. 대분류를 보내면 그 아래 소분류 전체에서 찾는다. "
 			+ "납기 정렬은 희망납기 기준이고, 희망납기가 지난 의뢰는 맨 뒤에 온다. page는 1부터 시작한다. "
 			+ "로그인해서 보면 관심으로 저장한 의뢰는 favorited가 true다.")
 	@GetMapping
