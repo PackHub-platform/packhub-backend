@@ -17,12 +17,14 @@ import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
+import com.example.packhub.domain.post.entity.PostCategory;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.entity.PostType;
 import com.example.packhub.domain.post.entity.PostVisibility;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
+import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.global.security.jwt.JwtProvider;
@@ -57,6 +59,8 @@ class RequestApiTest {
 	/** 기초 데이터: 100 = 대분류 "연포장·파우치", 105 = 그 아래 소분류 "지퍼파우치" */
 	private static final long PARENT_CATEGORY = 100L;
 	private static final long SUB_CATEGORY = 105L;
+	/** 다른 대분류(200)의 소분류 */
+	private static final long OTHER_PARENT_SUB_CATEGORY = 201L;
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -69,6 +73,9 @@ class RequestApiTest {
 
 	@Autowired
 	private PostAttachmentRepository postAttachmentRepository;
+
+	@Autowired
+	private PostCategoryRepository postCategoryRepository;
 
 	@Autowired
 	private CompanyRepository companyRepository;
@@ -100,6 +107,7 @@ class RequestApiTest {
 	@AfterEach
 	void cleanUp() {
 		postAttachmentRepository.deleteAllInBatch();
+		postCategoryRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -123,7 +131,8 @@ class RequestApiTest {
 		assertThat(post.getMemberId()).isEqualTo(owner);
 		assertThat(post.getCompanyId()).isEqualTo(ownerCompanyId);
 		assertThat(post.getPostType()).isEqualTo(PostType.REQUEST);
-		assertThat(post.getCategoryId()).isEqualTo(SUB_CATEGORY);
+		assertThat(postCategoryRepository.findByPostIdOrderByPostCategoryIdAsc(postId.longValue()))
+			.extracting(PostCategory::getCategoryId).containsExactly(SUB_CATEGORY);
 		assertThat(post.getTitle()).isEqualTo("견과류용 지퍼 스탠딩 파우치 제작의뢰");
 		assertThat(post.getStatus()).isEqualTo(PostStatus.OPEN);
 		assertThat(post.getVisibility()).isEqualTo(PostVisibility.VISIBLE);
@@ -232,6 +241,35 @@ class RequestApiTest {
 	}
 
 	@Test
+	void 카테고리를_여러_개_보내면_보낸_순서대로_저장하고_같은_카테고리는_한_번만_저장한다() throws Exception {
+		Number postId = JsonPath.read(create(owner, bodyWithCategories("[" + SUB_CATEGORY + ", " + OTHER_PARENT_SUB_CATEGORY
+				+ ", " + SUB_CATEGORY + "]", null))
+			.andExpect(status().isCreated())
+			.andReturn().getResponse().getContentAsString(), "$.data.postId");
+
+		assertThat(postCategoryRepository.findByPostIdOrderByPostCategoryIdAsc(postId.longValue()))
+			.extracting(PostCategory::getCategoryId).containsExactly(SUB_CATEGORY, OTHER_PARENT_SUB_CATEGORY);
+	}
+
+	@Test
+	void 고를_수_없는_카테고리가_하나라도_섞이면_400이고_아무것도_저장되지_않는다() throws Exception {
+		create(owner, bodyWithCategories("[" + SUB_CATEGORY + ", " + PARENT_CATEGORY + "]", null))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_CATEGORY"));
+
+		assertThat(postRepository.count()).isZero();
+		assertThat(postCategoryRepository.count()).isZero();
+	}
+
+	@Test
+	void 카테고리가_비어_있으면_400이다() throws Exception {
+		create(owner, bodyWithCategories("[]", null))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"))
+			.andExpect(jsonPath("$.error.fieldErrors[0].field").value("categoryIds"));
+	}
+
+	@Test
 	void 남이_올린_파일이면_403이고_아무것도_저장되지_않는다() throws Exception {
 		Long othersFile = saveFile(general, FilePurpose.POST_IMAGE, "image/png");
 
@@ -276,11 +314,16 @@ class RequestApiTest {
 
 	/** 첨부자료 말고 모든 칸을 채운 요청. fileIds가 null이면 첨부 칸을 보내지 않는다 */
 	private String body(long categoryId, String fileIds) {
+		return bodyWithCategories("[" + categoryId + "]", fileIds);
+	}
+
+	/** categoryIds는 JSON 배열 글자 그대로 넣는다 (예: "[105, 201]") */
+	private String bodyWithCategories(String categoryIds, String fileIds) {
 		String deliveryDate = LocalDate.now().plusDays(30).toString();
 		String deadline = LocalDate.now().plusDays(10).toString();
 		return """
 			{
-			  "categoryId": %d,
+			  "categoryIds": %s,
 			  "title": "견과류용 지퍼 스탠딩 파우치 제작의뢰",
 			  "content": "견과류 100g용 지퍼 스탠딩 파우치입니다.",
 			  "isContactPublic": true,
@@ -303,7 +346,7 @@ class RequestApiTest {
 			  "priceTerms": "부가세·운송비 별도",
 			  "paymentTerms": "협의 가능"%s
 			}
-			""".formatted(categoryId, deliveryDate, deadline, fileIds == null ? "" : ",\n  \"fileIds\": " + fileIds);
+			""".formatted(categoryIds, deliveryDate, deadline, fileIds == null ? "" : ",\n  \"fileIds\": " + fileIds);
 	}
 
 	private String bearer(long memberId) {

@@ -63,7 +63,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 *
 	 * @param keyword       의뢰 제목·업체명에 쓸 LIKE 패턴('!'로 이스케이프). null이면 검색어 조건 없음
 	 * @param allCategories true면 카테고리 조건 없음
-	 * @param categoryIds   의뢰의 카테고리(소분류)가 이 중 하나여야 한다
+	 * @param categoryIds   의뢰가 고른 카테고리(소분류) 중 하나라도 이 안에 있어야 한다. EXISTS로 찾아서 여러 개가 맞아도 한 번만 나온다
 	 * @param sort          RequestSort 이름. 납기 정렬이면 희망납기가 today보다 앞선(지난) 의뢰를 맨 뒤로 보낸다
 	 */
 	@Query(value = """
@@ -77,7 +77,8 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
 		  AND p.deletedAt IS NULL
 		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
-		  AND (:allCategories = TRUE OR p.categoryId IN :categoryIds)
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
 		ORDER BY
 		  CASE WHEN :sort <> 'LATEST' AND pr.desiredDeliveryDate < :today THEN 1 ELSE 0 END,
 		  CASE WHEN :sort = 'DELIVERY_ASC' THEN pr.desiredDeliveryDate END ASC,
@@ -93,7 +94,8 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
 		  AND p.deletedAt IS NULL
 		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
-		  AND (:allCategories = TRUE OR p.categoryId IN :categoryIds)
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
 		""")
 	Page<RequestSummaryResponse> searchRequests(@Param("keyword") String keyword,
 		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,

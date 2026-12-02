@@ -534,7 +534,6 @@ class FavoriteApiTest {
 		return postRepository.save(Post.builder()
 			.memberId(other)
 			.postType(PostType.REQUEST)
-			.categoryId(SUB_CATEGORY)
 			.title(title)
 			.content(content)
 			.isContactPublic(true)

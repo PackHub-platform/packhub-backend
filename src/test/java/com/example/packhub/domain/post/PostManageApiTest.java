@@ -23,10 +23,12 @@ import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.dto.RequestSaveRequest;
 import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
+import com.example.packhub.domain.post.entity.PostCategory;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
+import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.domain.post.service.RequestService;
@@ -75,6 +77,9 @@ class PostManageApiTest {
 	private PostAttachmentRepository postAttachmentRepository;
 
 	@Autowired
+	private PostCategoryRepository postCategoryRepository;
+
+	@Autowired
 	private CompanyRepository companyRepository;
 
 	@Autowired
@@ -103,6 +108,7 @@ class PostManageApiTest {
 	@AfterEach
 	void cleanUp() {
 		postAttachmentRepository.deleteAllInBatch();
+		postCategoryRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -127,7 +133,9 @@ class PostManageApiTest {
 
 		Post post = postRepository.findById(postId).orElseThrow();
 		assertThat(post.getTitle()).isEqualTo("수정한 제목");
-		assertThat(post.getCategoryId()).isEqualTo(OTHER_SUB_CATEGORY);
+		// 카테고리도 보낸 목록으로 바뀐다
+		assertThat(postCategoryRepository.findByPostIdOrderByPostCategoryIdAsc(postId))
+			.extracting(PostCategory::getCategoryId).containsExactly(OTHER_SUB_CATEGORY);
 		assertThat(post.isContactPublic()).isFalse();
 		assertThat(post.getMemberId()).isEqualTo(owner);
 		PostRequest detail = postRequestRepository.findById(postId).orElseThrow();
@@ -360,7 +368,7 @@ class PostManageApiTest {
 	private RequestSaveRequest request(String title, long categoryId, boolean isContactPublic, int quantity,
 		List<Long> fileIds) {
 		LocalDate date = LocalDate.now().plusDays(30);
-		return new RequestSaveRequest(categoryId, title, "상세정보입니다.", isContactPublic, "지퍼 파우치", quantity, "매",
+		return new RequestSaveRequest(List.of(categoryId), title, "상세정보입니다.", isContactPublic, "지퍼 파우치", quantity, "매",
 			6500000L, "지퍼스탠딩 파우치", "견과류 100g", "160mm x 230mm", "총 104u", "앞면 6도", "PET 12u", "제공 가능",
 			"제공 가능", date, date, "경기 파주", "1회 일괄 납품", "부가세 별도", "협의 가능", fileIds);
 	}
@@ -369,7 +377,7 @@ class PostManageApiTest {
 	private String body(String title, long categoryId, boolean isContactPublic, int quantity, List<Long> fileIds) {
 		String date = LocalDate.now().plusDays(30).toString();
 		return """
-			{"categoryId":%d,"title":"%s","content":"상세정보입니다.","isContactPublic":%s,"item":"지퍼 파우치",\
+			{"categoryIds":[%d],"title":"%s","content":"상세정보입니다.","isContactPublic":%s,"item":"지퍼 파우치",\
 			"quantity":%d,"quantityUnit":"매","desiredPrice":6500000,"packageType":"지퍼스탠딩 파우치",\
 			"contents":"견과류 100g","spec":"160mm x 230mm","materialThickness":"총 104u","printSpec":"앞면 6도",\
 			"materialComposition":"PET 12u","artworkProvided":"제공 가능","existingSample":"제공 가능",\

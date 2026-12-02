@@ -1,5 +1,6 @@
 package com.example.packhub.domain.post.service;
 
+import com.example.packhub.domain.category.entity.Category;
 import com.example.packhub.domain.category.entity.CategoryDomain;
 import com.example.packhub.domain.category.service.CategoryService;
 import com.example.packhub.domain.company.entity.Company;
@@ -13,7 +14,9 @@ import com.example.packhub.domain.post.dto.RequestCreateResponse;
 import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostAttachment;
+import com.example.packhub.domain.post.entity.PostCategory;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
+import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.global.error.BusinessException;
@@ -21,6 +24,8 @@ import com.example.packhub.global.error.ErrorCode;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.IntStream;
 import com.example.packhub.domain.file.entity.File;
@@ -61,6 +66,7 @@ public class RequestService {
 	private final PostRepository postRepository;
 	private final PostRequestRepository postRequestRepository;
 	private final PostAttachmentRepository postAttachmentRepository;
+	private final PostCategoryRepository postCategoryRepository;
 	private final CompanyRepository companyRepository;
 	private final CompanyMemberValidator companyMemberValidator;
 	private final CategoryService categoryService;
@@ -80,11 +86,12 @@ public class RequestService {
 		companyMemberValidator.validate(memberId);
 		Company company = companyRepository.findByMemberIdAndDeletedAtIsNull(memberId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.COMPANY_REGISTRATION_REQUIRED));
-		categoryService.validateSelectable(request.categoryId(), CategoryDomain.COMMON);
+		categoryService.validateSelectable(request.categoryIds(), CategoryDomain.COMMON);
 		Map<Long, FilePurpose> filePurposes = validateFiles(memberId, request.fileIds());
 
 		Post post = postRepository.save(request.toPost(memberId, company.getCompanyId()));
 		postRequestRepository.save(request.toPostRequest(post.getPostId()));
+		saveCategories(post.getPostId(), request.categoryIds());
 		saveAttachments(post.getPostId(), request.fileIds(), filePurposes);
 		return RequestCreateResponse.from(post);
 	}
@@ -102,7 +109,7 @@ public class RequestService {
 		if (post.getStatus() == PostStatus.CLOSED) {
 			throw new BusinessException(ErrorCode.POST_ALREADY_CLOSED);
 		}
-		categoryService.validateSelectable(request.categoryId(), CategoryDomain.COMMON);
+		categoryService.validateSelectable(request.categoryIds(), CategoryDomain.COMMON);
 		Map<Long, FilePurpose> filePurposes = validateFiles(memberId, request.fileIds());
 
 		PostRequest detail = postRequestRepository.findById(postId)
@@ -111,6 +118,8 @@ public class RequestService {
 
 		request.applyTo(post);
 		detail.update(request.toPostRequest(postId));
+		postCategoryRepository.deleteByPostId(postId);
+		saveCategories(postId, request.categoryIds());
 		postAttachmentRepository.deleteByPostId(postId);
 		saveAttachments(postId, request.fileIds(), filePurposes);
 		// 의뢰 전용 칸·첨부만 바뀌어도 수정 시각은 갱신한다
@@ -172,8 +181,38 @@ public class RequestService {
 		RequestDetailResponse.Contact contact = RequestDetailResponse.Contact.of(post, writer,
 			post.isContactPublic() || isMine);
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndPostId(memberId, postId);
-		return RequestDetailResponse.of(post, detail, isMine, favorited, RequestDetailResponse.Writer.of(post, company),
+		return RequestDetailResponse.of(post, detail, findCategories(postId), isMine, favorited, RequestDetailResponse.Writer.of(post, company),
 			contact, toAttachments(postId));
+	}
+
+	/** 받은 순서대로 저장한다. 같은 소분류를 두 번 보내면 한 번만 저장한다 */
+	private void saveCategories(Long postId, List<Long> categoryIds) {
+		postCategoryRepository.saveAll(categoryIds.stream()
+			.distinct()
+			.map(categoryId -> PostCategory.of(postId, categoryId))
+			.toList());
+	}
+
+	/** 글이 고른 소분류와 그 대분류 이름. 등록할 때 보낸 순서대로다 */
+	private List<RequestDetailResponse.Category> findCategories(Long postId) {
+		List<Long> categoryIds = postCategoryRepository.findByPostIdOrderByPostCategoryIdAsc(postId).stream()
+			.map(PostCategory::getCategoryId)
+			.toList();
+		Map<Long, Category> categories = categoryService.findAll(categoryIds).stream()
+			.collect(Collectors.toMap(Category::getCategoryId, Function.identity()));
+		Map<Long, Category> parents = categoryService.findAll(categories.values().stream()
+				.map(Category::getParentId)
+				.filter(Objects::nonNull)
+				.distinct()
+				.toList()).stream()
+			.collect(Collectors.toMap(Category::getCategoryId, Function.identity()));
+		return categoryIds.stream()
+			.map(categories::get)
+			.filter(Objects::nonNull)
+			.map(category -> new RequestDetailResponse.Category(category.getCategoryId(), category.getName(),
+				category.getParentId(),
+				Optional.ofNullable(parents.get(category.getParentId())).map(Category::getName).orElse(null)))
+			.toList();
 	}
 
 	/** 첨부를 화면 순서대로. 지워진 파일은 빼고, 파일마다 유효 시간이 있는 조회 주소를 붙인다 */
