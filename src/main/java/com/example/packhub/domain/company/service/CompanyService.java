@@ -18,13 +18,20 @@ import com.example.packhub.domain.company.entity.CompanyCertification;
 import com.example.packhub.domain.company.entity.CompanyEquipment;
 import com.example.packhub.domain.company.entity.CompanyImage;
 import com.example.packhub.domain.company.entity.CompanyImageType;
+import com.example.packhub.domain.company.entity.CompanyProductionCondition;
+import com.example.packhub.domain.company.entity.CompanyRegion;
 import com.example.packhub.domain.company.entity.CompanyVisibility;
 import com.example.packhub.domain.company.repository.CompanyCategoryRepository;
 import com.example.packhub.domain.company.repository.CompanyCertificationRepository;
 import com.example.packhub.domain.company.repository.CompanyEquipmentRepository;
 import com.example.packhub.domain.company.repository.CompanyImageRepository;
+import com.example.packhub.domain.company.repository.CompanyProductionConditionRepository;
+import com.example.packhub.domain.company.repository.CompanyRegionRepository;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.favorite.repository.FavoriteRepository;
+import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
+import com.example.packhub.domain.filter.dto.RegionResponse;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.entity.FilePurpose;
 import com.example.packhub.domain.file.service.FileService;
@@ -66,6 +73,8 @@ public class CompanyService {
 	private final CompanyCertificationRepository companyCertificationRepository;
 	private final CompanyEquipmentRepository companyEquipmentRepository;
 	private final CompanyImageRepository companyImageRepository;
+	private final CompanyRegionRepository companyRegionRepository;
+	private final CompanyProductionConditionRepository companyProductionConditionRepository;
 	private final CompanyMemberValidator companyMemberValidator;
 	private final BusinessVerificationService businessVerificationService;
 	private final SubscriptionService subscriptionService;
@@ -93,7 +102,7 @@ public class CompanyService {
 	}
 
 	/**
-	 * 노출 중인 업체 목록. 검색어·카테고리·인증으로 찾고 정렬해서 한 페이지만 돌려준다.
+	 * 노출 중인 업체 목록. 검색어·카테고리·인증·지역·제작·거래 조건으로 찾고 정렬해서 한 페이지만 돌려준다.
 	 *
 	 * @param memberId 로그인한 회원. 로그인하지 않았으면 null이고 favorited는 모두 false다
 	 */
@@ -102,8 +111,12 @@ public class CompanyService {
 		List<Long> categoryIds = allCategories ? List.of()
 			: categoryService.findFilterIds(request.categoryIds(), CategoryDomain.COMMON);
 		boolean allCertTypes = request.certTypes().isEmpty();
+		// 전국(NATIONWIDE)은 지역 제한 없음이라, 하나라도 고르면 지역 조건을 걸지 않는다
+		boolean allRegions = request.regions().isEmpty() || request.regions().contains(Region.NATIONWIDE);
+		boolean allConditions = request.productionConditions().isEmpty();
 		Page<Company> page = companyRepository.search(CompanyVisibility.VISIBLE, likePattern(request.keyword()),
-			allCategories, categoryIds, allCertTypes, request.certTypes(),
+			allCategories, categoryIds, allCertTypes, request.certTypes(), allRegions, request.regions(),
+			allConditions, request.productionConditions(),
 			PageRequest.of(request.page() - 1, request.size(), request.sort().getSort()));
 
 		Map<Long, CompanyFileResponse> logos = toFileResponses(page.getContent().stream()
@@ -169,6 +182,8 @@ public class CompanyService {
 		Long companyId = company.getCompanyId();
 		companyCategoryRepository.deleteByCompanyId(companyId);
 		companyCertificationRepository.deleteByCompanyId(companyId);
+		companyRegionRepository.deleteByCompanyId(companyId);
+		companyProductionConditionRepository.deleteByCompanyId(companyId);
 		companyEquipmentRepository.deleteByCompanyId(companyId);
 		companyImageRepository.deleteByCompanyId(companyId);
 		saveDetails(companyId, request);
@@ -185,9 +200,17 @@ public class CompanyService {
 		List<CompanyCertification> certifications = companyCertificationRepository.findByCompanyIdOrderBySortOrderAsc(companyId);
 		List<CompanyEquipment> equipments = companyEquipmentRepository.findByCompanyIdOrderBySortOrderAsc(companyId);
 		List<CompanyImage> images = companyImageRepository.findByCompanyIdOrderBySortOrderAsc(companyId);
+		List<RegionResponse> regions = companyRegionRepository.findByCompanyIdOrderByCompanyRegionIdAsc(companyId).stream()
+			.map(row -> RegionResponse.from(row.getRegion()))
+			.toList();
+		List<ProductionConditionResponse> conditions = companyProductionConditionRepository
+			.findByCompanyIdOrderByCompanyProductionConditionIdAsc(companyId).stream()
+			.map(row -> ProductionConditionResponse.from(row.getProductionCondition()))
+			.toList();
 
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndCompanyId(memberId, companyId);
-		return CompanyDetailResponse.of(company, findCategories(companyId), certifications, equipments, images,
+		return CompanyDetailResponse.of(company, findCategories(companyId), certifications, regions, conditions,
+			equipments, images,
 			findFiles(company, equipments, images), favorited);
 	}
 
@@ -251,6 +274,15 @@ public class CompanyService {
 			.map(categoryId -> CompanyCategory.of(companyId, categoryId))
 			.toList());
 		saveCertifications(companyId, request.certTypes());
+		// 같은 값을 두 번 보내도 한 번만 저장한다
+		companyRegionRepository.saveAll(request.regions().stream()
+			.distinct()
+			.map(region -> CompanyRegion.of(companyId, region))
+			.toList());
+		companyProductionConditionRepository.saveAll(request.productionConditions().stream()
+			.distinct()
+			.map(condition -> CompanyProductionCondition.of(companyId, condition))
+			.toList());
 		saveEquipments(companyId, request.equipments());
 		saveImages(companyId, CompanyImageType.PORTFOLIO, request.portfolioFileIds());
 		saveImages(companyId, CompanyImageType.OFFICE, request.officeFileIds());

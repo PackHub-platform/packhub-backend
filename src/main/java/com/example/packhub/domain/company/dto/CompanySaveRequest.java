@@ -2,6 +2,8 @@ package com.example.packhub.domain.company.dto;
 
 import com.example.packhub.domain.company.entity.CertificationType;
 import com.example.packhub.domain.company.entity.Company;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
 import jakarta.validation.constraints.NotBlank;
@@ -19,6 +21,8 @@ import java.util.List;
  *
  * @param categoryIds      카테고리 소분류 ID 목록 (GET /api/v1/categories?domain=COMMON). 1개 이상, 중복은 한 번만 저장한다
  * @param certTypes        보유 인증 코드 목록 (GET /api/v1/certification-types). 없으면 빈 배열
+ * @param regions          필터 4 지역 권역 코드 목록 (GET /api/v1/regions). 여러 개, 없으면 빈 배열
+ * @param productionConditions 필터 3 가능한 제작·거래 조건 코드 목록 (GET /api/v1/production-conditions). 여러 개, 없으면 빈 배열
  * @param portfolioFileIds 포트폴리오 파일 (용도 COMPANY_PORTFOLIO, PDF 가능)
  * @param officeFileIds    업체 사진 (용도 COMPANY_IMAGE)
  */
@@ -43,7 +47,9 @@ public record CompanySaveRequest(
 	List<@NotNull CertificationType> certTypes,
 	@Size(max = 20) List<@NotNull @Valid Equipment> equipments,
 	@Size(max = 10) List<@NotNull Long> portfolioFileIds,
-	@Size(max = 10) List<@NotNull Long> officeFileIds
+	@Size(max = 10) List<@NotNull Long> officeFileIds,
+	List<@NotNull Region> regions,
+	List<@NotNull ProductionCondition> productionConditions
 ) {
 
 	/** 보유 설비 하나. 설비명과 사진(용도 COMPANY_EQUIPMENT)이 둘 다 필수다 */
@@ -59,6 +65,8 @@ public record CompanySaveRequest(
 		equipments = equipments == null ? List.of() : equipments;
 		portfolioFileIds = portfolioFileIds == null ? List.of() : portfolioFileIds;
 		officeFileIds = officeFileIds == null ? List.of() : officeFileIds;
+		regions = regions == null ? List.of() : regions;
+		productionConditions = productionConditions == null ? List.of() : productionConditions;
 	}
 
 	public Company toEntity(Long memberId) {

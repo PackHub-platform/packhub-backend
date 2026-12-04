@@ -6,6 +6,8 @@ import com.example.packhub.domain.company.entity.CompanyCertification;
 import com.example.packhub.domain.company.entity.CompanyEquipment;
 import com.example.packhub.domain.company.entity.CompanyImage;
 import com.example.packhub.domain.company.entity.CompanyImageType;
+import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
+import com.example.packhub.domain.filter.dto.RegionResponse;
 import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.List;
@@ -37,6 +39,8 @@ public record CompanyDetailResponse(
 	CompanyFileResponse logo,
 	CompanyFileResponse background,
 	List<Certification> certifications,
+	List<RegionResponse> regions,
+	List<ProductionConditionResponse> productionConditions,
 	List<Equipment> equipments,
 	List<CompanyFileResponse> portfolios,
 	List<CompanyFileResponse> officeImages,
@@ -53,9 +57,14 @@ public record CompanyDetailResponse(
 	public record Equipment(String name, CompanyFileResponse image) {
 	}
 
-	/** @param files fileId로 찾을 수 있게 모아 둔 파일 응답. 삭제된 파일은 들어 있지 않다 */
+	/**
+	 * @param regions              필터 4 지역 권역. 고른 순서대로다
+	 * @param productionConditions 필터 3 가능한 제작·거래 조건. 고른 순서대로다
+	 * @param files                fileId로 찾을 수 있게 모아 둔 파일 응답. 삭제된 파일은 들어 있지 않다
+	 */
 	public static CompanyDetailResponse of(Company company, List<Category> categories,
-		List<CompanyCertification> certifications, List<CompanyEquipment> equipments, List<CompanyImage> images,
+		List<CompanyCertification> certifications, List<RegionResponse> regions,
+		List<ProductionConditionResponse> productionConditions, List<CompanyEquipment> equipments, List<CompanyImage> images,
 		Map<Long, CompanyFileResponse> files, boolean favorited) {
 		return new CompanyDetailResponse(
 			company.getCompanyId(),
@@ -80,6 +89,8 @@ public record CompanyDetailResponse(
 				.map(CompanyCertification::getCertType)
 				.map(type -> new Certification(type, type.getLabel(), type.getDescription()))
 				.toList(),
+			regions,
+			productionConditions,
 			equipments.stream()
 				.map(equipment -> new Equipment(equipment.getName(), files.get(equipment.getImageFileId())))
 				.toList(),

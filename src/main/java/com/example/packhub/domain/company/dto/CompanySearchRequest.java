@@ -1,6 +1,8 @@
 package com.example.packhub.domain.company.dto;
 
 import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Size;
@@ -14,6 +16,8 @@ import java.util.Objects;
  * @param keyword     검색어. 업체명·업종·생산품목 중 하나에 포함되면 찾는다
  * @param categoryIds 카테고리 ID 목록. 대분류면 그 아래 소분류 전체, 소분류면 그 소분류만 찾는다. 없으면 조건 없음
  * @param certTypes   보유 인증 코드 목록. 이 중 하나라도 가진 업체를 찾는다. 없으면 조건 없음
+ * @param regions     지역 권역 코드 목록. NATIONWIDE(전국)가 있으면 지역 조건 없음. 없으면 조건 없음
+ * @param productionConditions 제작·거래 조건 코드 목록. 이 중 하나라도 가능한 업체를 찾는다. 없으면 조건 없음
  * @param sort        정렬 (기본 LATEST)
  * @param page        페이지 번호, 1부터 시작 (기본 1, 최대 100000)
  * @param size        한 페이지의 업체 수 (기본 24, 최대 50)
@@ -22,6 +26,8 @@ public record CompanySearchRequest(
 	@Size(max = 50) String keyword,
 	List<Long> categoryIds,
 	List<CertificationType> certTypes,
+	List<Region> regions,
+	List<ProductionCondition> productionConditions,
 	CompanySort sort,
 	@Min(1) @Max(MAX_PAGE) Integer page,
 	@Min(1) @Max(50) Integer size
@@ -36,6 +42,9 @@ public record CompanySearchRequest(
 		// 빈 값(categoryIds=)은 null로 들어오므로 뺀다
 		categoryIds = categoryIds == null ? List.of() : categoryIds.stream().filter(Objects::nonNull).toList();
 		certTypes = certTypes == null ? List.of() : certTypes.stream().filter(Objects::nonNull).toList();
+		regions = regions == null ? List.of() : regions.stream().filter(Objects::nonNull).toList();
+		productionConditions = productionConditions == null ? List.of()
+			: productionConditions.stream().filter(Objects::nonNull).toList();
 		sort = sort == null ? CompanySort.LATEST : sort;
 		page = page == null ? 1 : page;
 		size = size == null ? DEFAULT_SIZE : size;
