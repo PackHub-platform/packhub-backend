@@ -20,13 +20,18 @@ import com.example.packhub.domain.company.entity.CompanyCertification;
 import com.example.packhub.domain.company.entity.CompanyEquipment;
 import com.example.packhub.domain.company.entity.CompanyImage;
 import com.example.packhub.domain.company.entity.CompanyImageType;
+import com.example.packhub.domain.company.entity.CompanyProductionCondition;
+import com.example.packhub.domain.company.entity.CompanyRegion;
 import com.example.packhub.domain.company.entity.CompanyVisibility;
 import com.example.packhub.domain.company.repository.CompanyCategoryRepository;
 import com.example.packhub.domain.company.repository.CompanyCertificationRepository;
 import com.example.packhub.domain.company.repository.CompanyEquipmentRepository;
 import com.example.packhub.domain.company.repository.CompanyImageRepository;
+import com.example.packhub.domain.company.repository.CompanyProductionConditionRepository;
+import com.example.packhub.domain.company.repository.CompanyRegionRepository;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.file.entity.File;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.file.entity.FilePurpose;
 import com.example.packhub.domain.file.repository.FileRepository;
 import com.example.packhub.domain.member.entity.Member;
@@ -123,6 +128,12 @@ class CompanyApiTest {
 	private CompanyImageRepository companyImageRepository;
 
 	@Autowired
+	private CompanyRegionRepository companyRegionRepository;
+
+	@Autowired
+	private CompanyProductionConditionRepository companyProductionConditionRepository;
+
+	@Autowired
 	private FileRepository fileRepository;
 
 	@Autowired
@@ -176,6 +187,8 @@ class CompanyApiTest {
 	@AfterEach
 	void cleanUp() {
 		companyImageRepository.deleteAllInBatch();
+		companyRegionRepository.deleteAllInBatch();
+		companyProductionConditionRepository.deleteAllInBatch();
 		companyEquipmentRepository.deleteAllInBatch();
 		companyCertificationRepository.deleteAllInBatch();
 		companyCategoryRepository.deleteAllInBatch();
@@ -219,6 +232,16 @@ class CompanyApiTest {
 				CompanyCertification::getImageFileId)
 			.containsExactly(tuple(CertificationType.HACCP, 1, null), tuple(CertificationType.ISO_9001, 2, null));
 
+		// 요청은 GYEONGGI_WEST, NATIONWIDE, GYEONGGI_WEST. 중복은 한 번만 저장한다
+		assertThat(sortedById(companyRegionRepository.findAll(), CompanyRegion::getCompanyRegionId))
+			.extracting(CompanyRegion::getCompanyId, CompanyRegion::getRegion)
+			.containsExactly(tuple(saved.getCompanyId(), com.example.packhub.domain.filter.entity.Region.GYEONGGI_WEST),
+				tuple(saved.getCompanyId(), com.example.packhub.domain.filter.entity.Region.NATIONWIDE));
+		assertThat(sortedById(companyProductionConditionRepository.findAll(),
+				CompanyProductionCondition::getCompanyProductionConditionId))
+			.extracting(CompanyProductionCondition::getProductionCondition)
+			.containsExactly(ProductionCondition.URGENT_PRODUCTION, ProductionCondition.SMALL_BATCH);
+
 		assertThat(sorted(companyEquipmentRepository.findAll(), CompanyEquipment::getSortOrder))
 			.extracting(CompanyEquipment::getName, CompanyEquipment::getImageFileId, CompanyEquipment::getSortOrder)
 			.containsExactly(tuple("그라비아 인쇄기", equipmentImage1, 1), tuple("드라이 라미네이터", equipmentImage2, 2));
@@ -238,6 +261,8 @@ class CompanyApiTest {
 		assertThat(companyRepository.count()).isEqualTo(1);
 		assertThat(companyCategoryRepository.count()).isEqualTo(1);
 		assertThat(companyCertificationRepository.count()).isZero();
+		assertThat(companyRegionRepository.count()).isZero();
+		assertThat(companyProductionConditionRepository.count()).isZero();
 		assertThat(companyEquipmentRepository.count()).isZero();
 		assertThat(companyImageRepository.count()).isZero();
 	}
@@ -393,6 +418,20 @@ class CompanyApiTest {
 	}
 
 	@Test
+	void 목록에_없는_지역이나_제작_거래_조건_코드는_400이고_저장하지_않는다() throws Exception {
+		register(company, fullBody().replace("\"NATIONWIDE\"", "\"MARS\""))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+		register(company, fullBody().replace("\"SMALL_BATCH\"", "\"NOT_A_CONDITION\""))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+
+		assertThat(companyRepository.count()).isZero();
+		assertThat(companyRegionRepository.count()).isZero();
+		assertThat(companyProductionConditionRepository.count()).isZero();
+	}
+
+	@Test
 	void 설비에_사진이_없으면_400() throws Exception {
 		register(company, fullBody().replace(",\"imageFileId\":" + equipmentImage2, ""))
 			.andExpect(status().isBadRequest())
@@ -484,6 +523,15 @@ class CompanyApiTest {
 			.andExpect(jsonPath("$.data.certifications[0].code").value("HACCP"))
 			.andExpect(jsonPath("$.data.certifications[0].label").value("식품안전 인증(HACCP)"))
 			.andExpect(jsonPath("$.data.certifications[1].code").value("ISO_9001"))
+			.andExpect(jsonPath("$.data.regions.length()").value(2))
+			.andExpect(jsonPath("$.data.regions[0].code").value("GYEONGGI_WEST"))
+			.andExpect(jsonPath("$.data.regions[0].label").value("경기 서부"))
+			.andExpect(jsonPath("$.data.regions[0].areas").value("김포·부천·광명·시흥·안산"))
+			.andExpect(jsonPath("$.data.regions[1].code").value("NATIONWIDE"))
+			.andExpect(jsonPath("$.data.productionConditions.length()").value(2))
+			.andExpect(jsonPath("$.data.productionConditions[0].code").value("URGENT_PRODUCTION"))
+			.andExpect(jsonPath("$.data.productionConditions[0].label").value("긴급제작 협의 가능"))
+			.andExpect(jsonPath("$.data.productionConditions[1].code").value("SMALL_BATCH"))
 			.andExpect(jsonPath("$.data.equipments.length()").value(2))
 			.andExpect(jsonPath("$.data.equipments[0].name").value("그라비아 인쇄기"))
 			.andExpect(jsonPath("$.data.equipments[0].image.fileId").value(equipmentImage1))
@@ -509,6 +557,8 @@ class CompanyApiTest {
 			.andExpect(jsonPath("$.data.background").value((Object) null))
 			.andExpect(jsonPath("$.data.homepageUrl").value((Object) null))
 			.andExpect(jsonPath("$.data.certifications.length()").value(0))
+			.andExpect(jsonPath("$.data.regions.length()").value(0))
+			.andExpect(jsonPath("$.data.productionConditions.length()").value(0))
 			.andExpect(jsonPath("$.data.equipments.length()").value(0))
 			.andExpect(jsonPath("$.data.portfolios.length()").value(0))
 			.andExpect(jsonPath("$.data.officeImages.length()").value(0));
@@ -625,6 +675,9 @@ class CompanyApiTest {
 			.andExpect(jsonPath("$.data.certifications.length()").value(2))
 			.andExpect(jsonPath("$.data.certifications[0].code").value("ISO_9001"))
 			.andExpect(jsonPath("$.data.certifications[1].code").value("KS"))
+			.andExpect(jsonPath("$.data.regions.length()").value(1))
+			.andExpect(jsonPath("$.data.regions[0].code").value("SEOUL_SOUTH"))
+			.andExpect(jsonPath("$.data.productionConditions.length()").value(0))
 			.andExpect(jsonPath("$.data.equipments.length()").value(1))
 			.andExpect(jsonPath("$.data.equipments[0].name").value("드라이 라미네이터"))
 			.andExpect(jsonPath("$.data.equipments[0].image.fileId").value(equipmentImage2))
@@ -643,6 +696,10 @@ class CompanyApiTest {
 		assertThat(sorted(companyCertificationRepository.findAll(), CompanyCertification::getSortOrder))
 			.extracting(CompanyCertification::getCertType)
 			.containsExactly(CertificationType.ISO_9001, CertificationType.KS);
+		// 지역은 보낸 목록으로 바뀌고, 제작·거래 조건은 보내지 않아 비워진다
+		assertThat(companyRegionRepository.findAll()).extracting(CompanyRegion::getRegion)
+			.containsExactly(com.example.packhub.domain.filter.entity.Region.SEOUL_SOUTH);
+		assertThat(companyProductionConditionRepository.count()).isZero();
 		assertThat(companyEquipmentRepository.count()).isEqualTo(1);
 		assertThat(imagesOf(CompanyImageType.PORTFOLIO)).extracting(CompanyImage::getFileId)
 			.containsExactly(portfolioImage);
@@ -935,6 +992,75 @@ class CompanyApiTest {
 	}
 
 	@Test
+	void 지역을_여러_개_보내면_하나라도_맞는_업체를_찾고_전국을_고른_업체는_어느_지역으로도_나온다() throws Exception {
+		long west = saveCompany("경기 서부 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveRegions(west, com.example.packhub.domain.filter.entity.Region.GYEONGGI_WEST);
+		long seoul = saveCompany("서울 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveRegions(seoul, com.example.packhub.domain.filter.entity.Region.SEOUL_NORTH,
+			com.example.packhub.domain.filter.entity.Region.SEOUL_SOUTH);
+		long nationwide = saveCompany("전국 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveRegions(nationwide, com.example.packhub.domain.filter.entity.Region.NATIONWIDE);
+		long busan = saveCompany("부산 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveRegions(busan, com.example.packhub.domain.filter.entity.Region.BUSAN_WEST);
+		saveCompany("지역 없는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+
+		// 서울 업체는 두 지역이 다 맞아도 한 번만 나온다
+		mockMvc.perform(get("/api/v1/companies").param("regions", "GYEONGGI_WEST", "SEOUL_NORTH", "SEOUL_SOUTH"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(3))
+			.andExpect(jsonPath("$.data.content[*].companyId")
+				.value(org.hamcrest.Matchers.contains((int) nationwide, (int) seoul, (int) west)));
+
+		// 검색에 전국이 있으면 지역 조건이 없다 (지역을 고르지 않은 업체도 나온다)
+		mockMvc.perform(get("/api/v1/companies").param("regions", "NATIONWIDE", "BUSAN_WEST"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(5));
+	}
+
+	@Test
+	void 제작_거래_조건을_여러_개_보내면_하나라도_가능한_업체를_찾는다() throws Exception {
+		long small = saveCompany("소량 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveConditions(small, ProductionCondition.SMALL_BATCH, ProductionCondition.SAMPLE_AVAILABLE);
+		long export = saveCompany("수출 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveConditions(export, ProductionCondition.EXPORT);
+		long other = saveCompany("다른 조건 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveConditions(other, ProductionCondition.MASS_PRODUCTION);
+		saveCompany("조건 없는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+
+		mockMvc.perform(get("/api/v1/companies")
+				.param("productionConditions", "SMALL_BATCH", "SAMPLE_AVAILABLE", "EXPORT"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.content[*].companyId")
+				.value(org.hamcrest.Matchers.contains((int) export, (int) small)));
+	}
+
+	@Test
+	void 카테고리_인증_지역_제작_거래_조건을_같이_보내면_모두_맞는_업체만_찾는다() throws Exception {
+		long match = saveCompany("모두 맞는 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(match, CertificationType.HACCP);
+		saveRegions(match, com.example.packhub.domain.filter.entity.Region.GYEONGGI_WEST);
+		saveConditions(match, ProductionCondition.SMALL_BATCH);
+		long noCondition = saveCompany("조건만 다른 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(noCondition, CertificationType.HACCP);
+		saveRegions(noCondition, com.example.packhub.domain.filter.entity.Region.GYEONGGI_WEST);
+		saveConditions(noCondition, ProductionCondition.EXPORT);
+		long otherRegion = saveCompany("지역만 다른 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		saveCertifications(otherRegion, CertificationType.HACCP);
+		saveRegions(otherRegion, com.example.packhub.domain.filter.entity.Region.JEJU_NORTH);
+		saveConditions(otherRegion, ProductionCondition.SMALL_BATCH);
+
+		mockMvc.perform(get("/api/v1/companies")
+				.param("categoryIds", String.valueOf(PARENT_CATEGORY))
+				.param("certTypes", "HACCP")
+				.param("regions", "GYEONGGI_WEST")
+				.param("productionConditions", "SMALL_BATCH"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.totalElements").value(1))
+			.andExpect(jsonPath("$.data.content[0].companyId").value(match));
+	}
+
+	@Test
 	void 없는_카테고리로_찾으면_400() throws Exception {
 		mockMvc.perform(get("/api/v1/companies").param("categoryIds", "999999"))
 			.andExpect(status().isBadRequest())
@@ -1009,7 +1135,8 @@ class CompanyApiTest {
 	@Test
 	void 목록_조회_조건이_잘못되면_400() throws Exception {
 		for (String[] param : new String[][] {{"page", "0"}, {"size", "0"}, {"size", "51"}, {"sort", "POPULAR"},
-			{"categoryIds", "abc"}, {"certTypes", "NOT_A_CERT"}, {"keyword", "가".repeat(51)}}) {
+			{"categoryIds", "abc"}, {"certTypes", "NOT_A_CERT"}, {"keyword", "가".repeat(51)},
+			{"regions", "MARS"}, {"productionConditions", "NOT_A_CONDITION"}}) {
 			mockMvc.perform(get("/api/v1/companies").param(param[0], param[1]))
 				.andExpect(status().isBadRequest())
 				.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
@@ -1086,7 +1213,7 @@ class CompanyApiTest {
 			"representativeName":"홍길동","foundedDate":"2015-03-02","description":"연포장 전문 업체입니다.",\
 			"employeeCount":30,"homepageUrl":"https://packhub.example.com","backgroundFileId":%d,\
 			"certTypes":["ISO_9001","KS"],"equipments":[{"name":"드라이 라미네이터","imageFileId":%d}],\
-			"portfolioFileIds":[%d],"officeFileIds":[]}\
+			"portfolioFileIds":[%d],"officeFileIds":[],"regions":["SEOUL_SOUTH"]}\
 			""".formatted(OTHER_SUB_CATEGORY, background, equipmentImage2, portfolioImage);
 	}
 
@@ -1129,12 +1256,13 @@ class CompanyApiTest {
 			"\"categoryIds\":[" + ids + "]");
 	}
 
-	/** 선택 항목까지 모두 채운 요청. 카테고리는 다른 대분류의 소분류를 섞고 101을, 인증은 HACCP을 일부러 두 번 넣는다 */
+	/** 선택 항목까지 모두 채운 요청. 카테고리는 다른 대분류의 소분류를 섞고 101을, 인증은 HACCP을, 지역은 GYEONGGI_WEST를 일부러 두 번 넣는다 */
 	private String fullBody() {
 		String optional = """
 			,"addressDetail":"2층","logoFileId":%d,"backgroundFileId":%d,"certTypes":["HACCP","ISO_9001","HACCP"],\
 			"equipments":[{"name":"그라비아 인쇄기","imageFileId":%d},{"name":"드라이 라미네이터","imageFileId":%d}],\
-			"portfolioFileIds":[%d,%d],"officeFileIds":[%d]}\
+			"portfolioFileIds":[%d,%d],"officeFileIds":[%d],"regions":["GYEONGGI_WEST","NATIONWIDE","GYEONGGI_WEST"],\
+			"productionConditions":["URGENT_PRODUCTION","SMALL_BATCH"]}\
 			""".formatted(logo, background, equipmentImage1, equipmentImage2, portfolioPdf, portfolioImage, officeImage);
 		String minimal = withCategories(SUB_CATEGORY, OTHER_PARENT_SUB_CATEGORY, SUB_CATEGORY);
 		return minimal.substring(0, minimal.lastIndexOf('}')) + optional;
@@ -1144,6 +1272,22 @@ class CompanyApiTest {
 		for (int i = 0; i < certTypes.length; i++) {
 			companyCertificationRepository.save(CompanyCertification.of(companyId, certTypes[i], i + 1));
 		}
+	}
+
+	private void saveRegions(long companyId, com.example.packhub.domain.filter.entity.Region... regions) {
+		for (com.example.packhub.domain.filter.entity.Region region : regions) {
+			companyRegionRepository.save(CompanyRegion.of(companyId, region));
+		}
+	}
+
+	private void saveConditions(long companyId, ProductionCondition... conditions) {
+		for (ProductionCondition condition : conditions) {
+			companyProductionConditionRepository.save(CompanyProductionCondition.of(companyId, condition));
+		}
+	}
+
+	private <T> List<T> sortedById(List<T> rows, java.util.function.Function<T, Long> id) {
+		return rows.stream().sorted(Comparator.comparing(id)).toList();
 	}
 
 	private List<CompanyImage> imagesOf(CompanyImageType imageType) {

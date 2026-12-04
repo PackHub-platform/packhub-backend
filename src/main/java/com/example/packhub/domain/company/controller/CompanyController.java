@@ -37,7 +37,8 @@ public class CompanyController {
 
 	@Operation(summary = "업체 등록 (4-2)",
 		description = "이용권을 이용 중인 기업회원만 등록할 수 있고, 기업회원당 1개만 등록할 수 있다. "
-			+ "파일은 파일 업로드 API로 먼저 올린 뒤 fileId를 보낸다.")
+			+ "파일은 파일 업로드 API로 먼저 올린 뒤 fileId를 보낸다. "
+			+ "지역(regions)·제작·거래 조건(productionConditions)은 선택지 목록 API의 code로 여러 개 보낼 수 있고 비워도 된다.")
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
 	public ApiResponse<CompanyCreateResponse> register(@CurrentMember Long memberId,
@@ -48,7 +49,10 @@ public class CompanyController {
 	@Operation(summary = "업체 목록 조회 (4-1)",
 		description = "로그인 없이 조회할 수 있다. 삭제했거나 숨김 상태인 업체는 나오지 않는다. "
 			+ "categoryIds·certTypes는 여러 개 보낼 수 있고(categoryIds=101&categoryIds=300), 하나라도 맞으면 찾는다. "
-			+ "categoryIds에 대분류를 보내면 그 아래 소분류 전체에서 찾는다. 검색어·카테고리·인증은 모두 맞아야 한다. "
+			+ "categoryIds에 대분류를 보내면 그 아래 소분류 전체에서 찾는다. "
+			+ "regions·productionConditions도 여러 개 보낼 수 있고 하나라도 맞으면 찾는다. "
+			+ "regions에 NATIONWIDE(전국)가 있으면 지역 조건이 없고, 전국을 고른 업체는 어느 지역으로 찾아도 나온다. "
+			+ "검색어·카테고리·인증·지역·제작·거래 조건은 모두 맞아야 한다. "
 			+ "page는 1부터 시작한다. "
 			+ "로그인하고 조회하면 저장(관심)한 업체에 favorited가 true로 나온다.")
 	@GetMapping
