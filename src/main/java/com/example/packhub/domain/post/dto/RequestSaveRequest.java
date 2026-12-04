@@ -1,5 +1,8 @@
 package com.example.packhub.domain.post.dto;
 
+import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostType;
@@ -23,7 +26,11 @@ import java.util.List;
  * @param isContactPublic "개인정보 공개" 토글. 끄면 상세에서 의뢰자 정보를 숨긴다
  * @param quantityUnit    수량 단위 (예: 매)
  * @param desiredPrice    희망 가격(원)
+ * @param deliveryRegion  납품지역 글자칸. 지역 필터(regions)와 겹쳐 화면에서 없앨 예정이라 선택이다 (대표님 확인 중)
  * @param fileIds         첨부자료 (최대 10개). 없으면 빈 배열
+ * @param regions         필터 4 납품 지역 권역 코드 (GET /api/v1/regions). 여러 개, 없으면 빈 배열
+ * @param productionConditions 필터 3 이 의뢰에 필요한 제작·거래 조건 코드 (GET /api/v1/production-conditions). 여러 개, 없으면 빈 배열
+ * @param certTypes       필터 5 이 의뢰에 필요한 인증 코드 (GET /api/v1/certification-types). 여러 개, 없으면 빈 배열
  */
 public record RequestSaveRequest(
 	@NotEmpty List<@NotNull Long> categoryIds,
@@ -47,12 +54,16 @@ public record RequestSaveRequest(
 
 	@NotNull @FutureOrPresent(groups = OnCreate.class) LocalDate desiredDeliveryDate,
 	@NotNull @FutureOrPresent(groups = OnCreate.class) LocalDate deadlineDate,
-	@NotBlank @Size(max = 100) String deliveryRegion,
+	@Size(max = 100) String deliveryRegion,
 	@NotBlank @Size(max = 100) String deliveryMethod,
 	@NotBlank @Size(max = 100) String priceTerms,
 	@NotBlank @Size(max = 100) String paymentTerms,
 
-	@Size(max = 10) List<@NotNull Long> fileIds
+	@Size(max = 10) List<@NotNull Long> fileIds,
+
+	List<@NotNull Region> regions,
+	List<@NotNull ProductionCondition> productionConditions,
+	List<@NotNull CertificationType> certTypes
 ) {
 
 	/**
@@ -62,9 +73,13 @@ public record RequestSaveRequest(
 	public interface OnCreate {
 	}
 
-	/** 첨부를 보내지 않으면 빈 목록으로 본다 */
+	/** 첨부·필터 값을 보내지 않으면 빈 목록으로 본다. 납품지역 글자칸은 비어 있으면 저장하지 않는다 */
 	public RequestSaveRequest {
 		fileIds = fileIds == null ? List.of() : fileIds;
+		regions = regions == null ? List.of() : regions;
+		productionConditions = productionConditions == null ? List.of() : productionConditions;
+		certTypes = certTypes == null ? List.of() : certTypes;
+		deliveryRegion = (deliveryRegion == null || deliveryRegion.isBlank()) ? null : deliveryRegion.strip();
 	}
 
 	/** 공통 정보. 작성자·업체는 요청이 아니라 로그인 정보와 DB에서 받은 값으로 채운다 */

@@ -1,6 +1,9 @@
 package com.example.packhub.domain.post.dto;
 
+import com.example.packhub.domain.company.dto.CertificationTypeResponse;
 import com.example.packhub.domain.company.entity.Company;
+import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
+import com.example.packhub.domain.filter.dto.RegionResponse;
 import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.post.entity.AttachType;
@@ -16,6 +19,9 @@ import java.util.List;
  * 의뢰 칸들은 등록 요청(RequestSaveRequest)과 같은 이름으로 한 층에 둔다.
  *
  * @param categories 고른 소분류와 그 대분류. 등록할 때 보낸 순서대로다
+ * @param regions    필터 4 납품 지역 권역. 고른 순서대로다
+ * @param productionConditions 필터 3 필요한 제작·거래 조건. 고른 순서대로다
+ * @param certifications 필터 5 필요한 인증. 고른 순서대로다
  * @param isMine  로그인한 회원이 쓴 글이면 true (수정·삭제 버튼 표시)
  * @param favorited 로그인한 회원이 관심으로 저장했으면 true. 로그인하지 않았으면 false
  * @param writer  작성 업체 (업체 등록 정보)
@@ -27,6 +33,9 @@ public record RequestDetailResponse(
 	String content,
 	PostStatus status,
 	List<Category> categories,
+	List<RegionResponse> regions,
+	List<ProductionConditionResponse> productionConditions,
+	List<CertificationTypeResponse> certifications,
 	LocalDateTime createdAt,
 	LocalDateTime closedAt,
 	boolean isMine,
@@ -88,10 +97,12 @@ public record RequestDetailResponse(
 		}
 	}
 
-	public static RequestDetailResponse of(Post post, PostRequest detail, List<Category> categories, boolean isMine, boolean favorited, Writer writer,
+	public static RequestDetailResponse of(Post post, PostRequest detail, List<Category> categories,
+		List<RegionResponse> regions, List<ProductionConditionResponse> productionConditions,
+		List<CertificationTypeResponse> certifications, boolean isMine, boolean favorited, Writer writer,
 		Contact contact, List<Attachment> attachments) {
 		return new RequestDetailResponse(post.getPostId(), post.getTitle(), post.getContent(), post.getStatus(),
-			categories, post.getCreatedAt(), post.getClosedAt(), isMine, favorited, writer, contact,
+			categories, regions, productionConditions, certifications, post.getCreatedAt(), post.getClosedAt(), isMine, favorited, writer, contact,
 			detail.getItem(), detail.getQuantity(), detail.getQuantityUnit(), detail.getDesiredPrice(),
 			detail.getPackageType(), detail.getContents(), detail.getSpec(), detail.getMaterialThickness(),
 			detail.getPrintSpec(), detail.getMaterialComposition(), detail.getArtworkProvided(),

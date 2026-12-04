@@ -39,7 +39,7 @@ public class RequestController {
 	private final RequestService requestService;
 
 	@Operation(summary = "의뢰 등록 (5-3)",
-		description = "업체를 등록한 기업회원만 등록할 수 있고, 등록하면 바로 게시(OPEN)된다. 첨부자료 말고 모든 칸이 필수다. 카테고리는 categoryIds로 1개 이상 보내고, 하나라도 고를 수 없는 분류면 400 INVALID_CATEGORY다. "
+		description = "업체를 등록한 기업회원만 등록할 수 있고, 등록하면 바로 게시(OPEN)된다. 첨부자료 말고 모든 칸이 필수다. 카테고리는 categoryIds로 1개 이상 보내고, 하나라도 고를 수 없는 분류면 400 INVALID_CATEGORY다. 필터 3·4·5(productionConditions·regions·certTypes)는 선택지 목록 API의 code로 여러 개 보낼 수 있고 비워도 된다. 납품지역 글자칸(deliveryRegion)은 선택이다. "
 			+ "첨부는 파일 업로드 API에 post-image(사진) 또는 post-document(문서) 용도로 먼저 올린 뒤 fileIds에 순서대로 보낸다. "
 			+ "담당자 연락처는 보내지 않는다 (상세에서 작성자 회원정보를 보여 준다).")
 	@PostMapping
@@ -51,7 +51,7 @@ public class RequestController {
 
 	@Operation(summary = "의뢰 목록 조회 (5-1)",
 		description = "로그인 없이 조회할 수 있다. 게시 중(OPEN)인 의뢰만 나오고 마감·숨김·삭제된 의뢰는 나오지 않는다. "
-			+ "검색어는 의뢰 제목·업체명에서 찾는다. categoryIds는 여러 개 보낼 수 있고(categoryIds=100&categoryIds=201) 하나라도 맞으면 찾는다. 대분류를 보내면 그 아래 소분류 전체에서 찾는다. "
+			+ "검색어는 의뢰 제목·업체명에서 찾는다. categoryIds는 여러 개 보낼 수 있고(categoryIds=100&categoryIds=201) 하나라도 맞으면 찾는다. 대분류를 보내면 그 아래 소분류 전체에서 찾는다. regions·productionConditions·certTypes도 여러 개 보낼 수 있고, 같은 필터 안은 하나라도 맞으면(OR), 필터끼리는 모두 맞아야(AND) 찾는다. regions에 NATIONWIDE(전국)가 있으면 지역 조건이 없고, 전국을 고른 의뢰는 어느 지역으로 찾아도 나온다. "
 			+ "납기 정렬은 희망납기 기준이고, 희망납기가 지난 의뢰는 맨 뒤에 온다. page는 1부터 시작한다. "
 			+ "로그인해서 보면 관심으로 저장한 의뢰는 favorited가 true다.")
 	@GetMapping

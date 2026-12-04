@@ -26,6 +26,6 @@ class PackhubApplicationTests {
 				+ "WHERE table_schema = DATABASE() AND table_name <> 'flyway_schema_history'",
 			Integer.class);
 
-		assertThat(tableCount).isEqualTo(36); // ERD 34개 + RefreshToken + PostCategory
+		assertThat(tableCount).isEqualTo(39); // ERD 34개 + RefreshToken + PostCategory + PostRegion·PostProductionCondition·PostCertification
 	}
 }
