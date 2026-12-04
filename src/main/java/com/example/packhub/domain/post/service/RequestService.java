@@ -3,7 +3,11 @@ package com.example.packhub.domain.post.service;
 import com.example.packhub.domain.category.entity.Category;
 import com.example.packhub.domain.category.entity.CategoryDomain;
 import com.example.packhub.domain.category.service.CategoryService;
+import com.example.packhub.domain.company.dto.CertificationTypeResponse;
 import com.example.packhub.domain.company.entity.Company;
+import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
+import com.example.packhub.domain.filter.dto.RegionResponse;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.favorite.repository.FavoriteRepository;
 import com.example.packhub.domain.file.entity.FilePurpose;
@@ -15,8 +19,14 @@ import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostCategory;
+import com.example.packhub.domain.post.entity.PostCertification;
+import com.example.packhub.domain.post.entity.PostProductionCondition;
+import com.example.packhub.domain.post.entity.PostRegion;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
+import com.example.packhub.domain.post.repository.PostCertificationRepository;
+import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
+import com.example.packhub.domain.post.repository.PostRegionRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.global.error.BusinessException;
@@ -67,6 +77,9 @@ public class RequestService {
 	private final PostRequestRepository postRequestRepository;
 	private final PostAttachmentRepository postAttachmentRepository;
 	private final PostCategoryRepository postCategoryRepository;
+	private final PostRegionRepository postRegionRepository;
+	private final PostProductionConditionRepository postProductionConditionRepository;
+	private final PostCertificationRepository postCertificationRepository;
 	private final CompanyRepository companyRepository;
 	private final CompanyMemberValidator companyMemberValidator;
 	private final CategoryService categoryService;
@@ -92,6 +105,7 @@ public class RequestService {
 		Post post = postRepository.save(request.toPost(memberId, company.getCompanyId()));
 		postRequestRepository.save(request.toPostRequest(post.getPostId()));
 		saveCategories(post.getPostId(), request.categoryIds());
+		saveFilterOptions(post.getPostId(), request);
 		saveAttachments(post.getPostId(), request.fileIds(), filePurposes);
 		return RequestCreateResponse.from(post);
 	}
@@ -120,6 +134,10 @@ public class RequestService {
 		detail.update(request.toPostRequest(postId));
 		postCategoryRepository.deleteByPostId(postId);
 		saveCategories(postId, request.categoryIds());
+		postRegionRepository.deleteByPostId(postId);
+		postProductionConditionRepository.deleteByPostId(postId);
+		postCertificationRepository.deleteByPostId(postId);
+		saveFilterOptions(postId, request);
 		postAttachmentRepository.deleteByPostId(postId);
 		saveAttachments(postId, request.fileIds(), filePurposes);
 		// 의뢰 전용 칸·첨부만 바뀌어도 수정 시각은 갱신한다
@@ -151,8 +169,11 @@ public class RequestService {
 		boolean allCategories = request.categoryIds().isEmpty();
 		List<Long> categoryIds = allCategories ? List.of()
 			: categoryService.findFilterIds(request.categoryIds(), CategoryDomain.COMMON);
+		// 전국(NATIONWIDE)은 지역 제한 없음이라, 하나라도 고르면 지역 조건을 걸지 않는다
+		boolean allRegions = request.regions().isEmpty() || request.regions().contains(Region.NATIONWIDE);
 		Page<RequestSummaryResponse> page = postRepository.searchRequests(likePattern(request.keyword()), allCategories,
-			categoryIds, request.sort().name(), LocalDate.now(), PageRequest.of(request.page() - 1, request.size()));
+			categoryIds, allRegions, request.regions(), request.productionConditions().isEmpty(),
+			request.productionConditions(), request.certTypes().isEmpty(), request.certTypes(), request.sort().name(), LocalDate.now(), PageRequest.of(request.page() - 1, request.size()));
 
 		Set<Long> favoritePostIds = memberId == null || page.isEmpty() ? Set.of()
 			: Set.copyOf(favoriteRepository.findPostIds(memberId,
@@ -181,7 +202,18 @@ public class RequestService {
 		RequestDetailResponse.Contact contact = RequestDetailResponse.Contact.of(post, writer,
 			post.isContactPublic() || isMine);
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndPostId(memberId, postId);
-		return RequestDetailResponse.of(post, detail, findCategories(postId), isMine, favorited, RequestDetailResponse.Writer.of(post, company),
+		List<RegionResponse> regions = postRegionRepository.findByPostIdOrderByPostRegionIdAsc(postId).stream()
+			.map(row -> RegionResponse.from(row.getRegion()))
+			.toList();
+		List<ProductionConditionResponse> conditions = postProductionConditionRepository
+			.findByPostIdOrderByPostProductionConditionIdAsc(postId).stream()
+			.map(row -> ProductionConditionResponse.from(row.getProductionCondition()))
+			.toList();
+		List<CertificationTypeResponse> certifications = postCertificationRepository
+			.findByPostIdOrderByPostCertificationIdAsc(postId).stream()
+			.map(row -> CertificationTypeResponse.from(row.getCertType()))
+			.toList();
+		return RequestDetailResponse.of(post, detail, findCategories(postId), regions, conditions, certifications, isMine, favorited, RequestDetailResponse.Writer.of(post, company),
 			contact, toAttachments(postId));
 	}
 
@@ -191,6 +223,16 @@ public class RequestService {
 			.distinct()
 			.map(categoryId -> PostCategory.of(postId, categoryId))
 			.toList());
+	}
+
+	/** 필터 3·4·5 값을 받은 순서대로 저장한다. 같은 값을 두 번 보내면 한 번만 저장한다 */
+	private void saveFilterOptions(Long postId, RequestSaveRequest request) {
+		postRegionRepository.saveAll(request.regions().stream().distinct()
+			.map(region -> PostRegion.of(postId, region)).toList());
+		postProductionConditionRepository.saveAll(request.productionConditions().stream().distinct()
+			.map(condition -> PostProductionCondition.of(postId, condition)).toList());
+		postCertificationRepository.saveAll(request.certTypes().stream().distinct()
+			.map(certType -> PostCertification.of(postId, certType)).toList());
 	}
 
 	/** 글이 고른 소분류와 그 대분류 이름. 등록할 때 보낸 순서대로다 */

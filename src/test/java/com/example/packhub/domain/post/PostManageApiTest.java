@@ -12,6 +12,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.packhub.TestcontainersConfiguration;
+import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.file.entity.File;
@@ -24,11 +27,17 @@ import com.example.packhub.domain.post.dto.RequestSaveRequest;
 import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostCategory;
+import com.example.packhub.domain.post.entity.PostCertification;
+import com.example.packhub.domain.post.entity.PostProductionCondition;
+import com.example.packhub.domain.post.entity.PostRegion;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
+import com.example.packhub.domain.post.repository.PostCertificationRepository;
+import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
+import com.example.packhub.domain.post.repository.PostRegionRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.domain.post.service.RequestService;
@@ -80,6 +89,15 @@ class PostManageApiTest {
 	private PostCategoryRepository postCategoryRepository;
 
 	@Autowired
+	private PostRegionRepository postRegionRepository;
+
+	@Autowired
+	private PostProductionConditionRepository postProductionConditionRepository;
+
+	@Autowired
+	private PostCertificationRepository postCertificationRepository;
+
+	@Autowired
 	private CompanyRepository companyRepository;
 
 	@Autowired
@@ -109,6 +127,9 @@ class PostManageApiTest {
 	void cleanUp() {
 		postAttachmentRepository.deleteAllInBatch();
 		postCategoryRepository.deleteAllInBatch();
+		postRegionRepository.deleteAllInBatch();
+		postProductionConditionRepository.deleteAllInBatch();
+		postCertificationRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -117,6 +138,26 @@ class PostManageApiTest {
 	}
 
 	// ===== 의뢰 수정 =====
+
+	@Test
+	void 수정하면_지역_제작조건_인증도_보낸_목록으로_바뀌고_안_보내면_비워진다() throws Exception {
+		Long postId = create(owner, "필터 의뢰", List.of());
+		String withFilters = body("필터 의뢰", SUB_CATEGORY, true, 50000, List.of()).replace("\"fileIds\":[]",
+			"\"fileIds\":[],\"regions\":[\"GYEONGGI_NORTH\",\"SEOUL_SOUTH\"],"
+				+ "\"productionConditions\":[\"SMALL_BATCH\"],\"certTypes\":[\"HACCP\"]");
+		update(owner, postId, withFilters).andExpect(status().isOk());
+		assertThat(postRegionRepository.findByPostIdOrderByPostRegionIdAsc(postId))
+			.extracting(PostRegion::getRegion).containsExactly(Region.GYEONGGI_NORTH, Region.SEOUL_SOUTH);
+		assertThat(postProductionConditionRepository.findByPostIdOrderByPostProductionConditionIdAsc(postId))
+			.extracting(PostProductionCondition::getProductionCondition).containsExactly(ProductionCondition.SMALL_BATCH);
+		assertThat(postCertificationRepository.findByPostIdOrderByPostCertificationIdAsc(postId))
+			.extracting(PostCertification::getCertType).containsExactly(CertificationType.HACCP);
+
+		update(owner, postId, body("필터 의뢰", SUB_CATEGORY, true, 50000, List.of())).andExpect(status().isOk());
+		assertThat(postRegionRepository.findByPostIdOrderByPostRegionIdAsc(postId)).isEmpty();
+		assertThat(postProductionConditionRepository.findByPostIdOrderByPostProductionConditionIdAsc(postId)).isEmpty();
+		assertThat(postCertificationRepository.findByPostIdOrderByPostCertificationIdAsc(postId)).isEmpty();
+	}
 
 	@Test
 	void 수정하면_공통정보와_의뢰정보가_바뀌고_첨부는_보낸_목록으로_바뀐다() throws Exception {
@@ -370,7 +411,7 @@ class PostManageApiTest {
 		LocalDate date = LocalDate.now().plusDays(30);
 		return new RequestSaveRequest(List.of(categoryId), title, "상세정보입니다.", isContactPublic, "지퍼 파우치", quantity, "매",
 			6500000L, "지퍼스탠딩 파우치", "견과류 100g", "160mm x 230mm", "총 104u", "앞면 6도", "PET 12u", "제공 가능",
-			"제공 가능", date, date, "경기 파주", "1회 일괄 납품", "부가세 별도", "협의 가능", fileIds);
+			"제공 가능", date, date, "경기 파주", "1회 일괄 납품", "부가세 별도", "협의 가능", fileIds, List.of(), List.of(), List.of());
 	}
 
 	/** 수정 요청 본문. 등록과 같은 모양이다 */

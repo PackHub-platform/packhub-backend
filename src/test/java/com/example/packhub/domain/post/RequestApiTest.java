@@ -7,6 +7,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.packhub.TestcontainersConfiguration;
+import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.file.entity.File;
@@ -18,6 +21,9 @@ import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostCategory;
+import com.example.packhub.domain.post.entity.PostCertification;
+import com.example.packhub.domain.post.entity.PostProductionCondition;
+import com.example.packhub.domain.post.entity.PostRegion;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostRequest;
 import com.example.packhub.domain.post.entity.PostStatus;
@@ -25,6 +31,9 @@ import com.example.packhub.domain.post.entity.PostType;
 import com.example.packhub.domain.post.entity.PostVisibility;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
+import com.example.packhub.domain.post.repository.PostCertificationRepository;
+import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
+import com.example.packhub.domain.post.repository.PostRegionRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.global.security.jwt.JwtProvider;
@@ -78,6 +87,15 @@ class RequestApiTest {
 	private PostCategoryRepository postCategoryRepository;
 
 	@Autowired
+	private PostRegionRepository postRegionRepository;
+
+	@Autowired
+	private PostProductionConditionRepository postProductionConditionRepository;
+
+	@Autowired
+	private PostCertificationRepository postCertificationRepository;
+
+	@Autowired
 	private CompanyRepository companyRepository;
 
 	@Autowired
@@ -108,6 +126,9 @@ class RequestApiTest {
 	void cleanUp() {
 		postAttachmentRepository.deleteAllInBatch();
 		postCategoryRepository.deleteAllInBatch();
+		postRegionRepository.deleteAllInBatch();
+		postProductionConditionRepository.deleteAllInBatch();
+		postCertificationRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -259,6 +280,49 @@ class RequestApiTest {
 
 		assertThat(postRepository.count()).isZero();
 		assertThat(postCategoryRepository.count()).isZero();
+	}
+
+	@Test
+	void 지역_제작조건_인증을_보낸_순서대로_저장하고_같은_값은_한_번만_저장한다() throws Exception {
+		String body = body(SUB_CATEGORY, null).replace("\"paymentTerms\": \"협의 가능\"",
+			"\"paymentTerms\": \"협의 가능\",\n  \"regions\": [\"GYEONGGI_NORTH\", \"NATIONWIDE\", \"GYEONGGI_NORTH\"],"
+				+ "\n  \"productionConditions\": [\"URGENT_PRODUCTION\", \"SMALL_BATCH\"],"
+				+ "\n  \"certTypes\": [\"HACCP\", \"ISO_9001\"]");
+		Number postId = JsonPath.read(create(owner, body)
+			.andExpect(status().isCreated())
+			.andReturn().getResponse().getContentAsString(), "$.data.postId");
+
+		assertThat(postRegionRepository.findByPostIdOrderByPostRegionIdAsc(postId.longValue()))
+			.extracting(PostRegion::getRegion).containsExactly(Region.GYEONGGI_NORTH, Region.NATIONWIDE);
+		assertThat(postProductionConditionRepository.findByPostIdOrderByPostProductionConditionIdAsc(postId.longValue()))
+			.extracting(PostProductionCondition::getProductionCondition)
+			.containsExactly(ProductionCondition.URGENT_PRODUCTION, ProductionCondition.SMALL_BATCH);
+		assertThat(postCertificationRepository.findByPostIdOrderByPostCertificationIdAsc(postId.longValue()))
+			.extracting(PostCertification::getCertType).containsExactly(CertificationType.HACCP, CertificationType.ISO_9001);
+	}
+
+	@Test
+	void 납품지역_글자칸과_필터_값은_보내지_않아도_등록된다() throws Exception {
+		String body = body(SUB_CATEGORY, null).replace("  \"deliveryRegion\": \"경기 파주\",\n", "");
+		Number postId = JsonPath.read(create(owner, body)
+			.andExpect(status().isCreated())
+			.andReturn().getResponse().getContentAsString(), "$.data.postId");
+
+		assertThat(postRequestRepository.findById(postId.longValue()).orElseThrow().getDeliveryRegion()).isNull();
+		assertThat(postRegionRepository.count()).isZero();
+		assertThat(postProductionConditionRepository.count()).isZero();
+		assertThat(postCertificationRepository.count()).isZero();
+	}
+
+	@Test
+	void 없는_필터_코드를_보내면_400이고_아무것도_저장되지_않는다() throws Exception {
+		String body = body(SUB_CATEGORY, null).replace("\"paymentTerms\": \"협의 가능\"",
+			"\"paymentTerms\": \"협의 가능\",\n  \"certTypes\": [\"NO_SUCH_CERT\"]");
+		create(owner, body)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+
+		assertThat(postRepository.count()).isZero();
 	}
 
 	@Test

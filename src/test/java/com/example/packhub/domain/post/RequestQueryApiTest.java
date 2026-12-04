@@ -8,6 +8,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.packhub.TestcontainersConfiguration;
+import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.favorite.entity.Favorite;
@@ -21,6 +24,9 @@ import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.dto.RequestSaveRequest;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
+import com.example.packhub.domain.post.repository.PostCertificationRepository;
+import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
+import com.example.packhub.domain.post.repository.PostRegionRepository;
 import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.repository.PostRequestRepository;
 import com.example.packhub.domain.post.service.RequestService;
@@ -43,7 +49,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
-import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 /**
@@ -63,7 +68,7 @@ class RequestQueryApiTest {
 		@Primary
 		S3Presigner fakeS3Presigner() {
 			return S3Presigner.builder()
-				.region(Region.AP_NORTHEAST_2)
+				.region(software.amazon.awssdk.regions.Region.AP_NORTHEAST_2)
 				.credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
 				.build();
 		}
@@ -92,6 +97,15 @@ class RequestQueryApiTest {
 
 	@Autowired
 	private PostCategoryRepository postCategoryRepository;
+
+	@Autowired
+	private PostRegionRepository postRegionRepository;
+
+	@Autowired
+	private PostProductionConditionRepository postProductionConditionRepository;
+
+	@Autowired
+	private PostCertificationRepository postCertificationRepository;
 
 	@Autowired
 	private CompanyRepository companyRepository;
@@ -132,6 +146,9 @@ class RequestQueryApiTest {
 		favoriteRepository.deleteAllInBatch();
 		postAttachmentRepository.deleteAllInBatch();
 		postCategoryRepository.deleteAllInBatch();
+		postRegionRepository.deleteAllInBatch();
+		postProductionConditionRepository.deleteAllInBatch();
+		postCertificationRepository.deleteAllInBatch();
 		postRequestRepository.deleteAllInBatch();
 		postRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -250,6 +267,71 @@ class RequestQueryApiTest {
 	}
 
 	@Test
+	void 상세에는_고른_지역_제작조건_인증이_순서대로_코드와_표시명으로_나온다() throws Exception {
+		Long postId = create(saveRequest(List.of(SUB_CATEGORY), List.of(Region.GYEONGGI_NORTH, Region.SEOUL_SOUTH),
+			List.of(ProductionCondition.SMALL_BATCH, ProductionCondition.URGENT_PRODUCTION),
+			List.of(CertificationType.HACCP)));
+
+		mockMvc.perform(get("/api/v1/requests/{postId}", postId))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.regions[*].code").value(contains("GYEONGGI_NORTH", "SEOUL_SOUTH")))
+			.andExpect(jsonPath("$.data.regions[0].label").value("경기 북부"))
+			.andExpect(jsonPath("$.data.productionConditions[*].code").value(contains("SMALL_BATCH", "URGENT_PRODUCTION")))
+			.andExpect(jsonPath("$.data.productionConditions[1].label").value("긴급제작 협의 가능"))
+			.andExpect(jsonPath("$.data.certifications[0].code").value("HACCP"))
+			.andExpect(jsonPath("$.data.certifications[0].label").value("식품안전 인증(HACCP)"));
+	}
+
+	@Test
+	void 지역_제작조건_인증은_같은_필터_안에서는_하나라도_맞으면_필터끼리는_모두_맞아야_나온다() throws Exception {
+		Long north = create(saveRequest(List.of(SUB_CATEGORY), List.of(Region.GYEONGGI_NORTH),
+			List.of(ProductionCondition.SMALL_BATCH), List.of(CertificationType.HACCP)));
+		Long south = create(saveRequest(List.of(SUB_CATEGORY), List.of(Region.SEOUL_SOUTH, Region.GYEONGGI_NORTH),
+			List.of(ProductionCondition.MASS_PRODUCTION), List.of()));
+		Long nothing = create(saveRequest(List.of(SUB_CATEGORY), List.of(), List.of(), List.of()));
+
+		// 같은 필터 안은 OR. 지역 두 개가 다 맞는 의뢰도 한 번만 나온다
+		mockMvc.perform(get("/api/v1/requests")
+				.param("regions", "GYEONGGI_NORTH").param("regions", "SEOUL_SOUTH"))
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(south.intValue(), north.intValue())));
+		mockMvc.perform(get("/api/v1/requests")
+				.param("productionConditions", "SMALL_BATCH").param("productionConditions", "MASS_PRODUCTION"))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(south.intValue(), north.intValue())));
+		// 필터끼리는 AND
+		mockMvc.perform(get("/api/v1/requests")
+				.param("regions", "GYEONGGI_NORTH").param("certTypes", "HACCP"))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(north.intValue())));
+		mockMvc.perform(get("/api/v1/requests")
+				.param("regions", "SEOUL_SOUTH").param("productionConditions", "SMALL_BATCH"))
+			.andExpect(jsonPath("$.data.totalElements").value(0));
+		// 필터를 안 보내면 값을 고르지 않은 의뢰까지 모두 나온다
+		mockMvc.perform(get("/api/v1/requests"))
+			.andExpect(jsonPath("$.data.content[*].postId")
+				.value(contains(nothing.intValue(), south.intValue(), north.intValue())));
+	}
+
+	@Test
+	void 전국은_지역_제한_없음이라_전국으로_찾으면_모두_나오고_전국을_고른_의뢰는_어느_지역으로도_나온다() throws Exception {
+		Long nationwide = create(saveRequest(List.of(SUB_CATEGORY), List.of(Region.NATIONWIDE), List.of(), List.of()));
+		Long jeju = create(saveRequest(List.of(SUB_CATEGORY), List.of(Region.JEJU_NORTH), List.of(), List.of()));
+		Long nothing = create(saveRequest(List.of(SUB_CATEGORY), List.of(), List.of(), List.of()));
+
+		mockMvc.perform(get("/api/v1/requests").param("regions", "BUSAN_EAST"))
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(nationwide.intValue())));
+		mockMvc.perform(get("/api/v1/requests").param("regions", "NATIONWIDE"))
+			.andExpect(jsonPath("$.data.content[*].postId")
+				.value(contains(nothing.intValue(), jeju.intValue(), nationwide.intValue())));
+	}
+
+	@Test
+	void 없는_필터_코드를_보내면_400이다() throws Exception {
+		mockMvc.perform(get("/api/v1/requests").param("regions", "MARS"))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+	}
+
+	@Test
 	void 카테고리를_여러_개_고른_의뢰는_그중_하나로도_찾아지고_둘_다_맞아도_한_번만_나온다() throws Exception {
 		Long both = requestService.create(owner, saveRequest(List.of(SUB_CATEGORY, OTHER_PARENT_SUB_CATEGORY))).postId();
 
@@ -307,6 +389,10 @@ class RequestQueryApiTest {
 			.andExpect(jsonPath("$.data.categories[0].name").value("지퍼파우치"))
 			.andExpect(jsonPath("$.data.categories[0].parentId").value(PARENT_CATEGORY))
 			.andExpect(jsonPath("$.data.categories[0].parentName").value("연포장·파우치"))
+			// 필터 3·4·5를 고르지 않은 의뢰는 빈 배열이다
+			.andExpect(jsonPath("$.data.regions.length()").value(0))
+			.andExpect(jsonPath("$.data.productionConditions.length()").value(0))
+			.andExpect(jsonPath("$.data.certifications.length()").value(0))
 			.andExpect(jsonPath("$.data.isMine").value(false))
 			.andExpect(jsonPath("$.data.writer.companyId").value(ownerCompanyId))
 			.andExpect(jsonPath("$.data.writer.name").value("팩허브 푸드"))
@@ -424,7 +510,7 @@ class RequestQueryApiTest {
 			isContactPublic, "지퍼 파우치", 50000, "매", 6500000L, "지퍼스탠딩 파우치", "견과류 100g",
 			"160mm x 230mm, 밑지 80mm", "총 104u", "앞면 6도 뒷면 6도", "PET 12u, VMPET 12u, PE 80u", "제공 가능",
 			"제공 가능", deliveryDate, deliveryDate, "경기 파주", "1회 일괄 납품", "부가세·운송비 별도", "협의 가능",
-			fileIds)).postId();
+			fileIds, List.of(), List.of(), List.of())).postId();
 	}
 
 	private String bearer(long memberId) {
@@ -460,11 +546,21 @@ class RequestQueryApiTest {
 
 	/** 카테고리만 정해서 나머지 칸은 채운 등록 요청 */
 	private RequestSaveRequest saveRequest(List<Long> categoryIds) {
+		return saveRequest(categoryIds, List.of(), List.of(), List.of());
+	}
+
+	/** 카테고리와 필터 3·4·5 값을 정해서 나머지 칸은 채운 등록 요청 */
+	private RequestSaveRequest saveRequest(List<Long> categoryIds, List<Region> regions,
+		List<ProductionCondition> conditions, List<CertificationType> certTypes) {
 		LocalDate deliveryDate = LocalDate.now().plusDays(30);
 		return new RequestSaveRequest(categoryIds, "여러 카테고리 의뢰", "상세정보입니다.", true, "지퍼 파우치", 50000, "매",
 			6500000L, "지퍼스탠딩 파우치", "견과류 100g", "160mm x 230mm, 밑지 80mm", "총 104u", "앞면 6도 뒷면 6도",
 			"PET 12u, VMPET 12u, PE 80u", "제공 가능", "제공 가능", deliveryDate, deliveryDate, "경기 파주", "1회 일괄 납품",
-			"부가세·운송비 별도", "협의 가능", List.of());
+			"부가세·운송비 별도", "협의 가능", List.of(), regions, conditions, certTypes);
+	}
+
+	private Long create(RequestSaveRequest request) {
+		return requestService.create(owner, request).postId();
 	}
 
 }

@@ -1,5 +1,8 @@
 package com.example.packhub.domain.post.repository;
 
+import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.ProductionCondition;
+import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.post.dto.RequestSummaryResponse;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.entity.Post;
@@ -64,6 +67,9 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * @param keyword       의뢰 제목·업체명에 쓸 LIKE 패턴('!'로 이스케이프). null이면 검색어 조건 없음
 	 * @param allCategories true면 카테고리 조건 없음
 	 * @param categoryIds   의뢰가 고른 카테고리(소분류) 중 하나라도 이 안에 있어야 한다. EXISTS로 찾아서 여러 개가 맞아도 한 번만 나온다
+	 * @param regions       의뢰의 지역 중 하나라도 이 안에 있으면 찾는다. 의뢰가 전국(NATIONWIDE)을 골랐으면 어느 지역으로 찾아도 나온다
+	 * @param conditions    의뢰에 필요한 제작·거래 조건 중 하나라도 이 안에 있어야 한다
+	 * @param certTypes     의뢰에 필요한 인증 중 하나라도 이 안에 있어야 한다
 	 * @param sort          RequestSort 이름. 납기 정렬이면 희망납기가 today보다 앞선(지난) 의뢰를 맨 뒤로 보낸다
 	 */
 	@Query(value = """
@@ -79,6 +85,13 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
 		  AND (:allCategories = TRUE OR EXISTS (
 		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostProductionCondition pcd WHERE pcd.postId = p.postId AND pcd.productionCondition IN :conditions))
+		  AND (:allCertTypes = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCertification ct WHERE ct.postId = p.postId AND ct.certType IN :certTypes))
 		ORDER BY
 		  CASE WHEN :sort <> 'LATEST' AND pr.desiredDeliveryDate < :today THEN 1 ELSE 0 END,
 		  CASE WHEN :sort = 'DELIVERY_ASC' THEN pr.desiredDeliveryDate END ASC,
@@ -96,8 +109,18 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
 		  AND (:allCategories = TRUE OR EXISTS (
 		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostProductionCondition pcd WHERE pcd.postId = p.postId AND pcd.productionCondition IN :conditions))
+		  AND (:allCertTypes = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCertification ct WHERE ct.postId = p.postId AND ct.certType IN :certTypes))
 		""")
 	Page<RequestSummaryResponse> searchRequests(@Param("keyword") String keyword,
 		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
+		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
+		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<ProductionCondition> conditions,
+		@Param("allCertTypes") boolean allCertTypes, @Param("certTypes") Collection<CertificationType> certTypes,
 		@Param("sort") String sort, @Param("today") LocalDate today, Pageable pageable);
 }
