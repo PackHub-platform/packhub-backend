@@ -7,6 +7,7 @@ import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.entity.FilePurpose;
 import com.example.packhub.domain.file.service.FileService;
 import com.example.packhub.domain.file.service.FileUsageValidator;
+import com.example.packhub.domain.filter.dto.JobConditionResponse;
 import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
 import com.example.packhub.domain.filter.dto.RegionResponse;
 import com.example.packhub.domain.filter.dto.TradeConditionResponse;
@@ -18,12 +19,14 @@ import com.example.packhub.domain.post.entity.AttachType;
 import com.example.packhub.domain.post.entity.PostAttachment;
 import com.example.packhub.domain.post.entity.PostCategory;
 import com.example.packhub.domain.post.entity.PostCertification;
+import com.example.packhub.domain.post.entity.PostJobCondition;
 import com.example.packhub.domain.post.entity.PostProductionCondition;
 import com.example.packhub.domain.post.entity.PostRegion;
 import com.example.packhub.domain.post.entity.PostTradeCondition;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostCertificationRepository;
+import com.example.packhub.domain.post.repository.PostJobConditionRepository;
 import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
 import com.example.packhub.domain.post.repository.PostRegionRepository;
 import com.example.packhub.domain.post.repository.PostTradeConditionRepository;
@@ -64,6 +67,7 @@ public class PostContentService {
 	private final PostProductionConditionRepository postProductionConditionRepository;
 	private final PostCertificationRepository postCertificationRepository;
 	private final PostTradeConditionRepository postTradeConditionRepository;
+	private final PostJobConditionRepository postJobConditionRepository;
 	private final CategoryService categoryService;
 	private final FileUsageValidator fileUsageValidator;
 	private final FileService fileService;
@@ -99,6 +103,8 @@ public class PostContentService {
 			.map(certType -> PostCertification.of(postId, certType)).toList());
 		postTradeConditionRepository.saveAll(request.tradeConditions().stream().distinct()
 			.map(condition -> PostTradeCondition.of(postId, condition)).toList());
+		postJobConditionRepository.saveAll(request.jobConditions().stream().distinct()
+			.map(condition -> PostJobCondition.of(postId, condition)).toList());
 		// 첨부 순서는 받은 목록의 순서(1부터), 종류는 업로드 용도로 정한다
 		List<Long> fileIds = request.fileIds();
 		postAttachmentRepository.saveAll(IntStream.range(0, fileIds.size())
@@ -118,6 +124,7 @@ public class PostContentService {
 		postProductionConditionRepository.deleteByPostId(postId);
 		postCertificationRepository.deleteByPostId(postId);
 		postTradeConditionRepository.deleteByPostId(postId);
+		postJobConditionRepository.deleteByPostId(postId);
 		postAttachmentRepository.deleteByPostId(postId);
 		save(postId, request, filePurposes);
 	}
@@ -139,8 +146,12 @@ public class PostContentService {
 			.findByPostIdOrderByPostTradeConditionIdAsc(postId).stream()
 			.map(row -> TradeConditionResponse.from(row.getTradeCondition()))
 			.toList();
+		List<JobConditionResponse> jobConditions = postJobConditionRepository
+			.findByPostIdOrderByPostJobConditionIdAsc(postId).stream()
+			.map(row -> JobConditionResponse.from(row.getJobCondition()))
+			.toList();
 		return new PostContents(findCategories(postId), regions, conditions, certifications, tradeConditions,
-			toAttachments(postId));
+			jobConditions, toAttachments(postId));
 	}
 
 	/** 검색어의 %, _를 글자 그대로 찾도록 '!'로 이스케이프하고 앞뒤에 %를 붙인다. 검색어가 없으면 null */

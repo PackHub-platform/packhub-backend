@@ -1160,10 +1160,15 @@ class CompanyApiTest {
 	}
 
 	@Test
-	void 아직_넣지_않은_사용처의_분류_목록은_비어_있다() throws Exception {
+	void 사용처마다_분류_목록이_따로_나온다() throws Exception {
 		mockMvc.perform(get("/api/v1/categories").param("domain", "JOB"))
 			.andExpect(status().isOk())
-			.andExpect(jsonPath("$.data.length()").value(0));
+			.andExpect(jsonPath("$.data.length()").value(10))
+			.andExpect(jsonPath("$.data[0].categoryId").value(20100));
+		mockMvc.perform(get("/api/v1/categories").param("domain", "TRADE"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.length()").value(9))
+			.andExpect(jsonPath("$.data[0].categoryId").value(10100));
 	}
 
 	@Test

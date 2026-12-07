@@ -1,9 +1,11 @@
 package com.example.packhub.domain.post.repository;
 
 import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.JobCondition;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.filter.entity.TradeCondition;
+import com.example.packhub.domain.post.dto.JobSummaryResponse;
 import com.example.packhub.domain.post.dto.OutsourcingSummaryResponse;
 import com.example.packhub.domain.post.dto.RequestSummaryResponse;
 import com.example.packhub.domain.post.dto.TradeSummaryResponse;
@@ -237,4 +239,55 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
 		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<TradeCondition> conditions,
 		@Param("sort") String sort, Pageable pageable);
+
+	/**
+	 * 구인구직 목록 카드 (6-1-a·6-1-b). 의뢰·외주와 같게 게시 중(OPEN)인 글만 보여 준다.
+	 * 구직 글은 업체가 없어서 Company를 LEFT JOIN으로 잇고, 검색어는 제목이나 업체명에서 찾는다. 정렬은 최신순이다.
+	 *
+	 * @param postType   JOB_OFFER(구인 글) 또는 JOB_SEEK(구직 글)
+	 * @param conditions 글이 고른 추가조건 중 하나라도 이 안에 있어야 한다
+	 */
+	@Query(value = """
+		SELECT new com.example.packhub.domain.post.dto.JobSummaryResponse(
+		       p.postId, p.title, p.status, c.companyId, c.name, pj.jobRole, pj.employmentType, pj.workRegion,
+		       pj.careerText, pj.startDateText, p.createdAt)
+		FROM Post p
+		JOIN PostJob pj ON pj.postId = p.postId
+		LEFT JOIN Company c ON c.companyId = p.companyId
+		WHERE p.postType = :postType
+		  AND p.status = com.example.packhub.domain.post.entity.PostStatus.OPEN
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostJobCondition jc WHERE jc.postId = p.postId AND jc.jobCondition IN :conditions))
+		ORDER BY p.createdAt DESC, p.postId DESC
+		""",
+		countQuery = """
+		SELECT COUNT(p)
+		FROM Post p
+		LEFT JOIN Company c ON c.companyId = p.companyId
+		WHERE p.postType = :postType
+		  AND p.status = com.example.packhub.domain.post.entity.PostStatus.OPEN
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostJobCondition jc WHERE jc.postId = p.postId AND jc.jobCondition IN :conditions))
+		""")
+	Page<JobSummaryResponse> searchJobs(@Param("postType") PostType postType, @Param("keyword") String keyword,
+		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
+		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
+		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<JobCondition> conditions,
+		Pageable pageable);
 }
