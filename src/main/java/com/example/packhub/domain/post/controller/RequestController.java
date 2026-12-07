@@ -1,11 +1,12 @@
 package com.example.packhub.domain.post.controller;
 
 import com.example.packhub.domain.post.dto.RequestSaveRequest;
-import com.example.packhub.domain.post.dto.RequestCreateResponse;
+import com.example.packhub.domain.post.dto.PostCreateResponse;
 import com.example.packhub.domain.post.dto.RequestDetailResponse;
-import com.example.packhub.domain.post.dto.RequestPageResponse;
+import com.example.packhub.domain.post.dto.PostPageResponse;
+import com.example.packhub.domain.post.dto.RequestSummaryResponse;
 import com.example.packhub.domain.post.dto.RequestSearchRequest;
-import com.example.packhub.domain.post.dto.RequestUpdateResponse;
+import com.example.packhub.domain.post.dto.PostUpdateResponse;
 import com.example.packhub.domain.post.service.RequestService;
 import com.example.packhub.global.common.ApiResponse;
 import com.example.packhub.global.security.CurrentMember;
@@ -44,7 +45,7 @@ public class RequestController {
 			+ "담당자 연락처는 보내지 않는다 (상세에서 작성자 회원정보를 보여 준다).")
 	@PostMapping
 	@ResponseStatus(HttpStatus.CREATED)
-	public ApiResponse<RequestCreateResponse> create(@CurrentMember Long memberId,
+	public ApiResponse<PostCreateResponse> create(@CurrentMember Long memberId,
 		@Validated({Default.class, RequestSaveRequest.OnCreate.class}) @RequestBody RequestSaveRequest request) {
 		return ApiResponse.ok(requestService.create(memberId, request));
 	}
@@ -55,7 +56,7 @@ public class RequestController {
 			+ "납기 정렬은 희망납기 기준이고, 희망납기가 지난 의뢰는 맨 뒤에 온다. page는 1부터 시작한다. "
 			+ "로그인해서 보면 관심으로 저장한 의뢰는 favorited가 true다.")
 	@GetMapping
-	public ApiResponse<RequestPageResponse> search(
+	public ApiResponse<PostPageResponse<RequestSummaryResponse>> search(
 		@Parameter(hidden = true) @AuthenticationPrincipal LoginMember loginMember,
 		@ParameterObject @Valid @ModelAttribute RequestSearchRequest request) {
 		return ApiResponse.ok(requestService.search(request, loginMember == null ? null : loginMember.memberId()));
@@ -75,7 +76,7 @@ public class RequestController {
 		description = "작성자만 수정할 수 있다. 등록과 같은 값을 모두 보내면 전체를 바꾸고, fileIds에서 뺀 첨부는 지워진다. "
 			+ "마감된 의뢰는 수정할 수 없다(409). 날짜는 바꿀 때만 오늘부터인지 검사해서, 지난 날짜를 그대로 두고 다른 칸만 고칠 수 있다. 상태(마감·재게시)는 PATCH /api/v1/posts/{postId}/status로 바꾼다.")
 	@PutMapping("/{postId}")
-	public ApiResponse<RequestUpdateResponse> update(@CurrentMember Long memberId, @PathVariable Long postId,
+	public ApiResponse<PostUpdateResponse> update(@CurrentMember Long memberId, @PathVariable Long postId,
 		@Valid @RequestBody RequestSaveRequest request) {
 		return ApiResponse.ok(requestService.update(memberId, postId, request));
 	}
