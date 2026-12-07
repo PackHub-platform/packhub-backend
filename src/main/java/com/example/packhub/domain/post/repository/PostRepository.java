@@ -3,8 +3,10 @@ package com.example.packhub.domain.post.repository;
 import com.example.packhub.domain.company.entity.CertificationType;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.filter.entity.Region;
+import com.example.packhub.domain.filter.entity.TradeCondition;
 import com.example.packhub.domain.post.dto.OutsourcingSummaryResponse;
 import com.example.packhub.domain.post.dto.RequestSummaryResponse;
+import com.example.packhub.domain.post.dto.TradeSummaryResponse;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.entity.Post;
 import com.example.packhub.domain.post.entity.PostType;
@@ -181,4 +183,58 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<ProductionCondition> conditions,
 		@Param("allCertTypes") boolean allCertTypes, @Param("certTypes") Collection<CertificationType> certTypes,
 		@Param("sort") String sort, @Param("today") LocalDate today, Pageable pageable);
+
+	/**
+	 * 중고장터 목록 카드 (7-1-a 판매, 7-1-b 구매). 의뢰·외주와 달리 거래중(OPEN)과 판매완료(CLOSED)를 모두 보여 준다 (임시저장은 빼고).
+	 * 일반회원 글은 업체가 없어서 Company를 잇지 않고, 검색어는 제목에서만 찾는다.
+	 *
+	 * @param postType   TRADE_SELL(판매 탭) 또는 TRADE_BUY(구매 탭)
+	 * @param conditions 글이 고른 상품상태·거래조건 중 하나라도 이 안에 있어야 한다
+	 * @param sort       TradeSort 이름
+	 */
+	@Query(value = """
+		SELECT new com.example.packhub.domain.post.dto.TradeSummaryResponse(
+		       p.postId, p.title, p.status, pt.itemCondition, pt.price, pt.tradeRegion, p.createdAt)
+		FROM Post p
+		JOIN PostTrade pt ON pt.postId = p.postId
+		WHERE p.postType = :postType
+		  AND p.status IN (com.example.packhub.domain.post.entity.PostStatus.OPEN,
+		                   com.example.packhub.domain.post.entity.PostStatus.CLOSED)
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostTradeCondition tc WHERE tc.postId = p.postId AND tc.tradeCondition IN :conditions))
+		ORDER BY
+		  CASE WHEN :sort = 'PRICE_ASC' THEN pt.price END ASC,
+		  CASE WHEN :sort = 'PRICE_DESC' THEN pt.price END DESC,
+		  p.createdAt DESC, p.postId DESC
+		""",
+		countQuery = """
+		SELECT COUNT(p)
+		FROM Post p
+		WHERE p.postType = :postType
+		  AND p.status IN (com.example.packhub.domain.post.entity.PostStatus.OPEN,
+		                   com.example.packhub.domain.post.entity.PostStatus.CLOSED)
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostTradeCondition tc WHERE tc.postId = p.postId AND tc.tradeCondition IN :conditions))
+		""")
+	Page<TradeSummaryResponse> searchTrades(@Param("postType") PostType postType, @Param("keyword") String keyword,
+		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
+		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
+		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<TradeCondition> conditions,
+		@Param("sort") String sort, Pageable pageable);
 }

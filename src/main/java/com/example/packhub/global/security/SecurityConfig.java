@@ -46,7 +46,9 @@ public class SecurityConfig {
 		"/api/v1/categories/**",
 		"/api/v1/certification-types/**",
 		"/api/v1/regions/**",
-		"/api/v1/production-conditions/**"
+		"/api/v1/production-conditions/**",
+		"/api/v1/trade-conditions/**",
+		"/api/v1/trades/**"
 	};
 
 	private final JwtAuthenticationEntryPoint authenticationEntryPoint;
