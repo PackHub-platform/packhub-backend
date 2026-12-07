@@ -112,6 +112,11 @@ public class Post extends BaseTimeEntity {
 		this.closedAt = status == PostStatus.CLOSED ? now : null;
 	}
 
+	/** 관리자가 숨기거나(HIDDEN) 다시 보이게(VISIBLE) 한다. 작성자의 진행 상태(status)는 그대로다 */
+	public void changeVisibility(PostVisibility visibility) {
+		this.visibility = visibility;
+	}
+
 	/** 삭제 표시만 한다. 전용 테이블·첨부는 그대로 둔다 */
 	public void delete(LocalDateTime now) {
 		this.deletedAt = now;
