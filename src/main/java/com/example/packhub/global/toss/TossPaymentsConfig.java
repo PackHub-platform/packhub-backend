@@ -18,12 +18,16 @@ public class TossPaymentsConfig {
 	/** 토스 문서: 자동결제 승인은 최대 60초가 걸릴 수 있어 타임아웃을 60초 이상으로 둔다 */
 	private static final Duration READ_TIMEOUT = Duration.ofSeconds(65);
 
+	/**
+	 * Spring Boot 4는 RestClient.Builder 자동 설정이 별도 모듈(spring-boot-restclient)이라 주입받지 않고 직접 만든다.
+	 * (테스트 의존성에는 그 모듈이 들어 있어 테스트에서는 주입이 되지만 실제 실행에서는 빈이 없다)
+	 */
 	@Bean
-	public RestClient tossRestClient(RestClient.Builder builder, TossPaymentsProperties properties) {
+	public RestClient tossRestClient(TossPaymentsProperties properties) {
 		SimpleClientHttpRequestFactory requestFactory = new SimpleClientHttpRequestFactory();
 		requestFactory.setConnectTimeout(CONNECT_TIMEOUT);
 		requestFactory.setReadTimeout(READ_TIMEOUT);
-		return builder
+		return RestClient.builder()
 			.baseUrl(properties.baseUrl())
 			.requestFactory(requestFactory)
 			.defaultHeader(HttpHeaders.AUTHORIZATION, basicAuth(properties.secretKey()))
