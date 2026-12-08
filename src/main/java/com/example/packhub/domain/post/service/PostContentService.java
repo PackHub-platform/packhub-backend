@@ -1,7 +1,6 @@
 package com.example.packhub.domain.post.service;
 
 import com.example.packhub.domain.category.entity.Category;
-import com.example.packhub.domain.category.entity.CategoryDomain;
 import com.example.packhub.domain.category.service.CategoryService;
 import com.example.packhub.domain.company.dto.CertificationTypeResponse;
 import com.example.packhub.domain.file.entity.File;
@@ -10,6 +9,7 @@ import com.example.packhub.domain.file.service.FileService;
 import com.example.packhub.domain.file.service.FileUsageValidator;
 import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
 import com.example.packhub.domain.filter.dto.RegionResponse;
+import com.example.packhub.domain.filter.dto.TradeConditionResponse;
 import com.example.packhub.domain.post.dto.PostAttachmentResponse;
 import com.example.packhub.domain.post.dto.PostCategoryResponse;
 import com.example.packhub.domain.post.dto.PostContentRequest;
@@ -20,11 +20,13 @@ import com.example.packhub.domain.post.entity.PostCategory;
 import com.example.packhub.domain.post.entity.PostCertification;
 import com.example.packhub.domain.post.entity.PostProductionCondition;
 import com.example.packhub.domain.post.entity.PostRegion;
+import com.example.packhub.domain.post.entity.PostTradeCondition;
 import com.example.packhub.domain.post.repository.PostAttachmentRepository;
 import com.example.packhub.domain.post.repository.PostCategoryRepository;
 import com.example.packhub.domain.post.repository.PostCertificationRepository;
 import com.example.packhub.domain.post.repository.PostProductionConditionRepository;
 import com.example.packhub.domain.post.repository.PostRegionRepository;
+import com.example.packhub.domain.post.repository.PostTradeConditionRepository;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
 import java.util.HashSet;
@@ -41,7 +43,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 게시판(의뢰·외주·구인구직·중고장터)이 똑같이 쓰는 부분: 카테고리, 필터 3·4·5, 첨부.
+ * 게시판(의뢰·외주·구인구직·중고장터)이 똑같이 쓰는 부분: 카테고리, 필터(지역·조건·인증), 첨부.
+ * 게시판마다 쓰는 필터가 다른 건 PostContentRequest의 기본값으로 처리한다 (쓰지 않는 필터는 빈 목록이라 저장할 게 없음).
  * 게시판마다 다른 건 전용 테이블(PostRequest, PostOutsourcing 등)뿐이라, 그것만 각 게시판 서비스가 다루고
  * 나머지는 여기 하나로 모은다. 그래서 첨부 규칙 같은 걸 고칠 때 이 파일 한 곳만 고치면 된다.
  *
@@ -60,6 +63,7 @@ public class PostContentService {
 	private final PostRegionRepository postRegionRepository;
 	private final PostProductionConditionRepository postProductionConditionRepository;
 	private final PostCertificationRepository postCertificationRepository;
+	private final PostTradeConditionRepository postTradeConditionRepository;
 	private final CategoryService categoryService;
 	private final FileUsageValidator fileUsageValidator;
 	private final FileService fileService;
@@ -71,7 +75,7 @@ public class PostContentService {
 	 * @return 파일마다 사진·문서 중 어느 용도로 올렸는지. save·replace에 그대로 넘긴다
 	 */
 	public Map<Long, FilePurpose> validate(Long memberId, PostContentRequest request) {
-		categoryService.validateSelectable(request.categoryIds(), CategoryDomain.COMMON);
+		categoryService.validateSelectable(request.categoryIds(), request.categoryDomain());
 		List<Long> fileIds = request.fileIds();
 		if (new HashSet<>(fileIds).size() != fileIds.size()) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -93,6 +97,8 @@ public class PostContentService {
 			.map(condition -> PostProductionCondition.of(postId, condition)).toList());
 		postCertificationRepository.saveAll(request.certTypes().stream().distinct()
 			.map(certType -> PostCertification.of(postId, certType)).toList());
+		postTradeConditionRepository.saveAll(request.tradeConditions().stream().distinct()
+			.map(condition -> PostTradeCondition.of(postId, condition)).toList());
 		// 첨부 순서는 받은 목록의 순서(1부터), 종류는 업로드 용도로 정한다
 		List<Long> fileIds = request.fileIds();
 		postAttachmentRepository.saveAll(IntStream.range(0, fileIds.size())
@@ -111,6 +117,7 @@ public class PostContentService {
 		postRegionRepository.deleteByPostId(postId);
 		postProductionConditionRepository.deleteByPostId(postId);
 		postCertificationRepository.deleteByPostId(postId);
+		postTradeConditionRepository.deleteByPostId(postId);
 		postAttachmentRepository.deleteByPostId(postId);
 		save(postId, request, filePurposes);
 	}
@@ -128,7 +135,12 @@ public class PostContentService {
 			.findByPostIdOrderByPostCertificationIdAsc(postId).stream()
 			.map(row -> CertificationTypeResponse.from(row.getCertType()))
 			.toList();
-		return new PostContents(findCategories(postId), regions, conditions, certifications, toAttachments(postId));
+		List<TradeConditionResponse> tradeConditions = postTradeConditionRepository
+			.findByPostIdOrderByPostTradeConditionIdAsc(postId).stream()
+			.map(row -> TradeConditionResponse.from(row.getTradeCondition()))
+			.toList();
+		return new PostContents(findCategories(postId), regions, conditions, certifications, tradeConditions,
+			toAttachments(postId));
 	}
 
 	/** 검색어의 %, _를 글자 그대로 찾도록 '!'로 이스케이프하고 앞뒤에 %를 붙인다. 검색어가 없으면 null */
