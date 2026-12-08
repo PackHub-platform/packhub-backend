@@ -60,8 +60,13 @@ public class Subscription extends BaseTimeEntity {
 
 	private LocalDate freeUntil;
 
-	/** 유료 결제로 이용권을 시작한다. 이용기간은 시작일부터 1개월(또는 1년)이고, 다음 결제일은 끝난 다음 날이다. */
-	public static Subscription startPaid(Long memberId, Long planId, BillingCycle billingCycle, LocalDate start) {
+	/**
+	 * 유료 결제로 이용권을 시작한다. 이용기간은 시작일부터 1개월(또는 1년)이고, 다음 결제일은 끝난 다음 날이다.
+	 *
+	 * @param paymentMethodId 다음 결제일에 자동결제할 카드
+	 */
+	public static Subscription startPaid(Long memberId, Long planId, BillingCycle billingCycle, LocalDate start,
+		Long paymentMethodId) {
 		Subscription subscription = new Subscription();
 		subscription.memberId = memberId;
 		subscription.planId = planId;
@@ -72,6 +77,7 @@ public class Subscription extends BaseTimeEntity {
 		subscription.currentPeriodEnd = billingCycle.periodEnd(start);
 		subscription.nextBillingDate = subscription.currentPeriodEnd.plusDays(1);
 		subscription.autoRenew = true;
+		subscription.paymentMethodId = paymentMethodId;
 		return subscription;
 	}
 }

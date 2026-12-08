@@ -11,4 +11,10 @@ public class BusinessException extends RuntimeException {
 		super(errorCode.getMessage());
 		this.errorCode = errorCode;
 	}
+
+	/** 기본 메시지 대신 다른 안내 문구를 줄 때 (예: 결제사가 준 실패 사유) */
+	public BusinessException(ErrorCode errorCode, String message) {
+		super(message);
+		this.errorCode = errorCode;
+	}
 }

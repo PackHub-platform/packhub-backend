@@ -22,6 +22,8 @@ import lombok.NoArgsConstructor;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Payment extends BaseTimeEntity {
 
+	private static final int FAILURE_REASON_LENGTH = 255;
+
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long paymentId;
@@ -56,7 +58,8 @@ public class Payment extends BaseTimeEntity {
 	@Column(length = 50)
 	private String methodSummary;
 
-	@Column(length = 100)
+	/** 토스 paymentKey (최대 200자, 불투명한 값) */
+	@Column(length = 200)
 	private String pgTransactionId;
 
 	private LocalDate periodStart;
@@ -65,7 +68,7 @@ public class Payment extends BaseTimeEntity {
 
 	private LocalDateTime paidAt;
 
-	@Column(length = 255)
+	@Column(length = FAILURE_REASON_LENGTH)
 	private String failureReason;
 
 	@Column(length = 500)
@@ -84,14 +87,30 @@ public class Payment extends BaseTimeEntity {
 		return payment;
 	}
 
-	/** 결제 승인: 시작된 구독과 이용기간을 연결하고 결제 완료로 바꾼다. */
-	public void complete(Subscription subscription, String methodSummary, LocalDateTime paidAt) {
+	/**
+	 * 결제 승인: 시작된 구독·이용기간과 결제 결과를 연결하고 결제 완료로 바꾼다.
+	 * 결제수단 요약은 이 시점 값을 남긴다(스냅샷). 나중에 카드를 바꿔도 이 결제의 표시는 바뀌지 않는다.
+	 *
+	 * @param pgPaymentKey 토스 paymentKey
+	 */
+	public void complete(Subscription subscription, PaymentMethod method, String pgPaymentKey, String receiptUrl,
+		LocalDateTime paidAt) {
 		this.subscriptionId = subscription.getSubscriptionId();
 		this.periodStart = subscription.getCurrentPeriodStart();
 		this.periodEnd = subscription.getCurrentPeriodEnd();
-		this.methodSummary = methodSummary;
+		this.paymentMethodId = method.getPaymentMethodId();
+		this.methodSummary = method.summary();
+		this.pgTransactionId = pgPaymentKey;
+		this.receiptUrl = receiptUrl;
 		this.paidAt = paidAt;
 		this.status = PaymentStatus.PAID;
+	}
+
+	/** 결제 실패: 사유를 남긴다. 실패한 주문은 다시 쓰지 않고, 다시 결제하려면 새 주문을 만든다. */
+	public void fail(String reason) {
+		this.failureReason = reason != null && reason.length() > FAILURE_REASON_LENGTH
+			? reason.substring(0, FAILURE_REASON_LENGTH) : reason;
+		this.status = PaymentStatus.FAILED;
 	}
 
 	public boolean isPending() {

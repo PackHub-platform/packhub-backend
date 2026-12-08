@@ -173,7 +173,7 @@ class CompanyApiTest {
 		company = saveMember("co-company@test.com", "010-9100-0001", MemberType.COMPANY);
 		companyWithoutPlan = saveMember("co-company2@test.com", "010-9100-0002", MemberType.COMPANY);
 		general = saveMember("co-general@test.com", "010-9100-0003", MemberType.GENERAL);
-		subscriptionRepository.save(Subscription.startPaid(company, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now()));
+		subscriptionRepository.save(Subscription.startPaid(company, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now(), null));
 
 		logo = saveFile(company, FilePurpose.COMPANY_LOGO, "image/png");
 		background = saveFile(company, FilePurpose.COMPANY_BACKGROUND, "image/png");
@@ -340,7 +340,7 @@ class CompanyApiTest {
 	@Test
 	void 사업자_인증을_하지_않은_기업회원은_이용권이_있어도_등록할_수_없다() throws Exception {
 		Long unverified = saveUnverifiedMember("co-unverified@test.com", "010-9100-0006", MemberType.COMPANY);
-		subscriptionRepository.save(Subscription.startPaid(unverified, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now()));
+		subscriptionRepository.save(Subscription.startPaid(unverified, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now(), null));
 
 		register(unverified, minimalBody(SUB_CATEGORY))
 			.andExpect(status().isForbidden())
@@ -352,7 +352,7 @@ class CompanyApiTest {
 	void 기간이_끝난_이용권으로는_등록할_수_없다() throws Exception {
 		Long expired = saveMember("co-expired@test.com", "010-9100-0004", MemberType.COMPANY);
 		subscriptionRepository.save(
-			Subscription.startPaid(expired, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2)));
+			Subscription.startPaid(expired, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2), null));
 
 		register(expired, minimalBody(SUB_CATEGORY))
 			.andExpect(status().isForbidden())
@@ -363,7 +363,7 @@ class CompanyApiTest {
 	void 이용권_종료일_당일까지는_등록할_수_있다() throws Exception {
 		Long lastDay = saveMember("co-lastday@test.com", "010-9100-0005", MemberType.COMPANY);
 		Long subscriptionId = subscriptionRepository.save(
-			Subscription.startPaid(lastDay, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now().minusMonths(1)))
+			Subscription.startPaid(lastDay, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now().minusMonths(1), null))
 			.getSubscriptionId();
 		// 시작일로 계산하면 월말 근처에서 종료일이 어긋나므로, 종료일을 오늘로 직접 맞춘다
 		LocalDate today = LocalDate.now();

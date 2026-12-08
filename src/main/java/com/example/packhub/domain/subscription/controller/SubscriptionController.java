@@ -29,14 +29,17 @@ public class SubscriptionController {
 
 	private final SubscriptionService subscriptionService;
 
-	@Operation(summary = "이용권 결제 요청 (11-2)", description = "결제 대기(PENDING) 주문을 저장하고 주문번호와 금액을 돌려준다.")
+	@Operation(summary = "이용권 결제 요청 (11-2)",
+		description = "결제 대기(PENDING) 주문을 저장하고 주문번호·금액과 토스 카드 등록창에 쓸 customerKey를 돌려준다.")
 	@PostMapping
 	public ApiResponse<OrderResponse> createOrder(@CurrentMember Long memberId,
 		@Valid @RequestBody OrderRequest request) {
 		return ApiResponse.ok(subscriptionService.createOrder(memberId, request));
 	}
 
-	@Operation(summary = "결제 승인 처리 (11-4)", description = "중간 범위에서는 PG 없이 항상 성공 처리한다.")
+	@Operation(summary = "결제 승인 처리 (11-4)",
+		description = "토스 카드 등록창이 돌려준 authKey로 빌링키를 발급받고, 저장된 주문 금액으로 첫 결제를 승인한다. "
+			+ "실패하면 주문은 FAILED로 남고 400 PAYMENT_FAILED(메시지는 토스 안내 문구)를 준다.")
 	@PostMapping("/confirm")
 	public ApiResponse<ConfirmResponse> confirm(@CurrentMember Long memberId,
 		@Valid @RequestBody ConfirmRequest request) {
