@@ -66,7 +66,7 @@ public class JobController {
 	@Operation(summary = "구인구직 상세 조회 (6-3 구인글, 6-2 구직공고)",
 		description = "로그인 없이 조회할 수 있다. 마감된 글도 볼 수 있고, 숨김·삭제된 글이나 구인구직이 아닌 글 번호면 404다. "
 			+ "구직 글은 writer의 companyId·name·industry가 null이다. "
-			+ "개인정보 공개를 끈 글은 본인이 아니면 contact 값이 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 나눈다.")
+			+ "개인정보 공개를 끈 글은 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 나눈다.")
 	@GetMapping("/{postId}")
 	public ApiResponse<JobDetailResponse> getDetail(
 		@Parameter(hidden = true) @AuthenticationPrincipal LoginMember loginMember, @PathVariable Long postId) {

@@ -151,3 +151,8 @@ CREATE TABLE `PostJobCondition` (
 	CONSTRAINT `UK_POSTJOBCONDITION_POST_CONDITION` UNIQUE (`postId`, `jobCondition`),
 	INDEX `IDX_POSTJOBCONDITION_CONDITION` (`jobCondition`)
 );
+
+-- 4) 기술·자격은 글 번호로만 찾는다 (상세, 목록 카드의 기술, 수정할 때 지우기). V1에는 postId 인덱스가 없어서 추가한다.
+--    목록 카드는 (postId IN ..., qualType = SKILL) ORDER BY postId, sortOrder라 세 칸을 이 순서로 묶는다
+ALTER TABLE `PostJobQualification`
+	ADD INDEX `IDX_POSTJOBQUALIFICATION_POST` (`postId`, `qualType`, `sortOrder`);
