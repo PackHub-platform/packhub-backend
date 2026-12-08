@@ -64,7 +64,7 @@ public class RequestController {
 
 	@Operation(summary = "의뢰 상세 조회 (5-2, 5-5)",
 		description = "로그인 없이 조회할 수 있다. 마감된 의뢰도 볼 수 있고, 숨김·삭제된 의뢰는 404다. "
-			+ "로그인해서 보면 내 글일 때 isMine이, 관심으로 저장한 글일 때 favorited가 true다. 개인정보 공개를 끈 의뢰는 본인이 아니면 contact 값이 null이다. "
+			+ "로그인해서 보면 내 글일 때 isMine이, 관심으로 저장한 글일 때 favorited가 true다. 개인정보 공개를 끈 의뢰는 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. "
 			+ "첨부의 url은 1시간 동안만 열리는 조회용 주소다.")
 	@GetMapping("/{postId}")
 	public ApiResponse<RequestDetailResponse> getDetail(
