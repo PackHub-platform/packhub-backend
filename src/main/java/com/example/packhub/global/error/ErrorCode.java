@@ -23,6 +23,8 @@ public enum ErrorCode {
 	LOGIN_FAILED(HttpStatus.UNAUTHORIZED, "이메일 또는 비밀번호가 올바르지 않습니다."),
 	MEMBER_SUSPENDED(HttpStatus.FORBIDDEN, "정지된 계정입니다. 고객센터에 문의해 주세요."),
 	MEMBER_WITHDRAWN(HttpStatus.FORBIDDEN, "탈퇴한 계정입니다."),
+	MEMBER_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 회원입니다."),
+	INVALID_MEMBER_STATUS_TRANSITION(HttpStatus.CONFLICT, "지금 상태에서는 바꿀 수 없는 계정 상태입니다."),
 	INVALID_REFRESH_TOKEN(HttpStatus.UNAUTHORIZED, "유효하지 않은 로그인 정보입니다. 다시 로그인해 주세요."),
 	REFRESH_TOKEN_EXPIRED(HttpStatus.UNAUTHORIZED, "로그인 기간이 만료되었습니다. 다시 로그인해 주세요."),
 	REQUIRED_TERMS_NOT_AGREED(HttpStatus.BAD_REQUEST, "필수 약관에 모두 동의해 주세요."),
@@ -67,6 +69,7 @@ public enum ErrorCode {
 	POST_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 게시글입니다."),
 	POST_ALREADY_CLOSED(HttpStatus.CONFLICT, "마감된 게시글은 수정할 수 없습니다."),
 	INVALID_POST_STATUS_TRANSITION(HttpStatus.CONFLICT, "이미 그 상태인 게시글입니다."),
+	INVALID_POST_VISIBILITY_TRANSITION(HttpStatus.CONFLICT, "이미 그 노출 상태인 게시글입니다."),
 
 	// 파일
 	INVALID_FILE_TYPE(HttpStatus.BAD_REQUEST, "허용되지 않는 파일 형식입니다."),

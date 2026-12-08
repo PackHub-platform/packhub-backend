@@ -4,6 +4,10 @@ import com.example.packhub.domain.filter.dto.ProductionConditionResponse;
 import com.example.packhub.domain.filter.dto.RegionResponse;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.filter.entity.Region;
+import com.example.packhub.domain.filter.entity.JobCondition;
+import com.example.packhub.domain.filter.entity.TradeCondition;
+import com.example.packhub.domain.filter.dto.JobConditionResponse;
+import com.example.packhub.domain.filter.dto.TradeConditionResponse;
 import com.example.packhub.global.common.ApiResponse;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -33,6 +37,24 @@ public class FilterOptionController {
 	public ApiResponse<List<ProductionConditionResponse>> getProductionConditions() {
 		return ApiResponse.ok(Arrays.stream(ProductionCondition.values())
 			.map(ProductionConditionResponse::from)
+			.toList());
+	}
+
+	@Operation(summary = "중고거래 상품상태·거래조건 목록 조회 (중고거래 필터 3)",
+		description = "중고거래에서 쓰는 상품상태·거래조건 목록. 문서 순서대로이고 로그인 없이 조회할 수 있다.")
+	@GetMapping("/api/v1/trade-conditions")
+	public ApiResponse<List<TradeConditionResponse>> getTradeConditions() {
+		return ApiResponse.ok(Arrays.stream(TradeCondition.values())
+			.map(TradeConditionResponse::from)
+			.toList());
+	}
+
+	@Operation(summary = "구인구직 추가조건 목록 조회 (구인구직 필터 3)",
+		description = "구인구직에서 쓰는 추가조건(고용형태·근무형태·직급·복지) 목록. 문서 순서대로이고 로그인 없이 조회할 수 있다.")
+	@GetMapping("/api/v1/job-conditions")
+	public ApiResponse<List<JobConditionResponse>> getJobConditions() {
+		return ApiResponse.ok(Arrays.stream(JobCondition.values())
+			.map(JobConditionResponse::from)
 			.toList());
 	}
 }

@@ -41,11 +41,16 @@ public class SecurityConfig {
 	private static final String[] PUBLIC_GET_PATHS = {
 		"/api/v1/terms/**",
 		"/api/v1/requests/**",
+		"/api/v1/outsourcings/**",
 		"/api/v1/companies/**",
 		"/api/v1/categories/**",
 		"/api/v1/certification-types/**",
 		"/api/v1/regions/**",
-		"/api/v1/production-conditions/**"
+		"/api/v1/production-conditions/**",
+		"/api/v1/trade-conditions/**",
+		"/api/v1/trades/**",
+		"/api/v1/job-conditions/**",
+		"/api/v1/jobs/**"
 	};
 
 	private final JwtAuthenticationEntryPoint authenticationEntryPoint;

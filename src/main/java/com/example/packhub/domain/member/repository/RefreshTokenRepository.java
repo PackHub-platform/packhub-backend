@@ -20,4 +20,9 @@ public interface RefreshTokenRepository extends JpaRepository<RefreshToken, Long
 	@Modifying
 	@Query("UPDATE RefreshToken t SET t.revokedAt = :now WHERE t.refreshTokenId = :id AND t.revokedAt IS NULL")
 	int revokeIfActive(@Param("id") Long refreshTokenId, @Param("now") LocalDateTime now);
+
+	/** 회원의 아직 폐기되지 않은 토큰을 모두 폐기한다 (계정 정지 등). 바뀐 행 수를 돌려준다 */
+	@Modifying
+	@Query("UPDATE RefreshToken t SET t.revokedAt = :now WHERE t.memberId = :memberId AND t.revokedAt IS NULL")
+	int revokeAllActive(@Param("memberId") Long memberId, @Param("now") LocalDateTime now);
 }

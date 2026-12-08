@@ -64,7 +64,7 @@ public record RequestSaveRequest(
 	List<@NotNull Region> regions,
 	List<@NotNull ProductionCondition> productionConditions,
 	List<@NotNull CertificationType> certTypes
-) {
+) implements PostContentRequest {
 
 	/**
 	 * 등록할 때만 쓰는 검사 묶음. 날짜는 등록할 때만 "오늘부터"를 검사하고, 수정에서는 날짜를 바꿀 때만 서비스에서 검사한다
