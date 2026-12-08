@@ -28,7 +28,7 @@ public record RequestSearchRequest(
 	List<Region> regions,
 	List<ProductionCondition> productionConditions,
 	List<CertificationType> certTypes,
-	RequestSort sort,
+	PostSort sort,
 	@Min(1) @Max(MAX_PAGE) Integer page,
 	@Min(1) @Max(50) Integer size
 ) {
@@ -46,7 +46,7 @@ public record RequestSearchRequest(
 		productionConditions = productionConditions == null ? List.of()
 			: productionConditions.stream().filter(Objects::nonNull).toList();
 		certTypes = certTypes == null ? List.of() : certTypes.stream().filter(Objects::nonNull).toList();
-		sort = sort == null ? RequestSort.LATEST : sort;
+		sort = sort == null ? PostSort.LATEST : sort;
 		page = page == null ? 1 : page;
 		size = size == null ? DEFAULT_SIZE : size;
 	}

@@ -3,6 +3,7 @@ package com.example.packhub.domain.post.repository;
 import com.example.packhub.domain.company.entity.CertificationType;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.filter.entity.Region;
+import com.example.packhub.domain.post.dto.OutsourcingSummaryResponse;
 import com.example.packhub.domain.post.dto.RequestSummaryResponse;
 import com.example.packhub.domain.post.entity.PostStatus;
 import com.example.packhub.domain.post.entity.Post;
@@ -70,7 +71,7 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 	 * @param regions       의뢰의 지역 중 하나라도 이 안에 있으면 찾는다. 의뢰가 전국(NATIONWIDE)을 골랐으면 어느 지역으로 찾아도 나온다
 	 * @param conditions    의뢰에 필요한 제작·거래 조건 중 하나라도 이 안에 있어야 한다
 	 * @param certTypes     의뢰에 필요한 인증 중 하나라도 이 안에 있어야 한다
-	 * @param sort          RequestSort 이름. 납기 정렬이면 희망납기가 today보다 앞선(지난) 의뢰를 맨 뒤로 보낸다
+	 * @param sort          PostSort 이름. 납기 정렬이면 희망납기가 today보다 앞선(지난) 의뢰를 맨 뒤로 보낸다
 	 */
 	@Query(value = """
 		SELECT new com.example.packhub.domain.post.dto.RequestSummaryResponse(
@@ -118,6 +119,63 @@ public interface PostRepository extends JpaRepository<Post, Long> {
 		    SELECT 1 FROM PostCertification ct WHERE ct.postId = p.postId AND ct.certType IN :certTypes))
 		""")
 	Page<RequestSummaryResponse> searchRequests(@Param("keyword") String keyword,
+		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
+		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
+		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<ProductionCondition> conditions,
+		@Param("allCertTypes") boolean allCertTypes, @Param("certTypes") Collection<CertificationType> certTypes,
+		@Param("sort") String sort, @Param("today") LocalDate today, Pageable pageable);
+
+	/**
+	 * 외주 목록 카드 (8-1). 의뢰 목록(searchRequests)과 조건·정렬 규칙이 같고, 붙이는 전용 테이블만 PostOutsourcing이다.
+	 * 납기 정렬은 납기예정(desiredDeliveryDate) 기준이다.
+	 */
+	@Query(value = """
+		SELECT new com.example.packhub.domain.post.dto.OutsourcingSummaryResponse(
+		       p.postId, p.title, c.companyId, c.name, po.requiredProcess, po.fabricWidth, po.workQuantity,
+		       po.desiredDeliveryDate, p.createdAt)
+		FROM Post p
+		JOIN PostOutsourcing po ON po.postId = p.postId
+		JOIN Company c ON c.companyId = p.companyId
+		WHERE p.postType = com.example.packhub.domain.post.entity.PostType.OUTSOURCING
+		  AND p.status = com.example.packhub.domain.post.entity.PostStatus.OPEN
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostProductionCondition pcd WHERE pcd.postId = p.postId AND pcd.productionCondition IN :conditions))
+		  AND (:allCertTypes = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCertification ct WHERE ct.postId = p.postId AND ct.certType IN :certTypes))
+		ORDER BY
+		  CASE WHEN :sort <> 'LATEST' AND po.desiredDeliveryDate < :today THEN 1 ELSE 0 END,
+		  CASE WHEN :sort = 'DELIVERY_ASC' THEN po.desiredDeliveryDate END ASC,
+		  CASE WHEN :sort = 'DELIVERY_DESC' THEN po.desiredDeliveryDate END DESC,
+		  p.createdAt DESC, p.postId DESC
+		""",
+		countQuery = """
+		SELECT COUNT(p)
+		FROM Post p
+		JOIN Company c ON c.companyId = p.companyId
+		WHERE p.postType = com.example.packhub.domain.post.entity.PostType.OUTSOURCING
+		  AND p.status = com.example.packhub.domain.post.entity.PostStatus.OPEN
+		  AND p.visibility = com.example.packhub.domain.post.entity.PostVisibility.VISIBLE
+		  AND p.deletedAt IS NULL
+		  AND (:keyword IS NULL OR p.title LIKE :keyword ESCAPE '!' OR c.name LIKE :keyword ESCAPE '!')
+		  AND (:allCategories = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCategory pc WHERE pc.postId = p.postId AND pc.categoryId IN :categoryIds))
+		  AND (:allRegions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostRegion rg WHERE rg.postId = p.postId
+		    AND (rg.region IN :regions OR rg.region = com.example.packhub.domain.filter.entity.Region.NATIONWIDE)))
+		  AND (:allConditions = TRUE OR EXISTS (
+		    SELECT 1 FROM PostProductionCondition pcd WHERE pcd.postId = p.postId AND pcd.productionCondition IN :conditions))
+		  AND (:allCertTypes = TRUE OR EXISTS (
+		    SELECT 1 FROM PostCertification ct WHERE ct.postId = p.postId AND ct.certType IN :certTypes))
+		""")
+	Page<OutsourcingSummaryResponse> searchOutsourcings(@Param("keyword") String keyword,
 		@Param("allCategories") boolean allCategories, @Param("categoryIds") Collection<Long> categoryIds,
 		@Param("allRegions") boolean allRegions, @Param("regions") Collection<Region> regions,
 		@Param("allConditions") boolean allConditions, @Param("conditions") Collection<ProductionCondition> conditions,
