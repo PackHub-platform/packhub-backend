@@ -2,6 +2,7 @@ package com.example.packhub.domain.post.dto;
 
 import com.example.packhub.domain.category.entity.CategoryDomain;
 import com.example.packhub.domain.company.entity.CertificationType;
+import com.example.packhub.domain.filter.entity.JobCondition;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.filter.entity.TradeCondition;
@@ -16,6 +17,7 @@ import java.util.List;
  * 그 필터를 쓰는 게시판의 record만 같은 이름의 칸을 가져서 기본값을 덮어쓴다.
  * - 업체·의뢰·외주: productionConditions, certTypes (카테고리 COMMON)
  * - 중고장터: tradeConditions (카테고리 TRADE)
+ * - 구인구직: jobConditions (카테고리 JOB)
  */
 public interface PostContentRequest {
 
@@ -45,6 +47,11 @@ public interface PostContentRequest {
 
 	/** 중고거래 필터 3 상품상태·거래조건. 쓰지 않는 게시판은 빈 배열 */
 	default List<TradeCondition> tradeConditions() {
+		return List.of();
+	}
+
+	/** 구인구직 필터 3 추가조건. 쓰지 않는 게시판은 빈 배열 */
+	default List<JobCondition> jobConditions() {
 		return List.of();
 	}
 }
