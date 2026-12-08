@@ -66,7 +66,7 @@ public class TradeController {
 	@Operation(summary = "중고장터 상세 조회 (7-2-a)",
 		description = "로그인 없이 조회할 수 있다. 판매완료된 글도 볼 수 있고, 숨김·삭제된 글이나 중고장터가 아닌 글 번호면 404다. "
 			+ "업체가 없는 작성자(일반회원)는 writer의 companyId·name·industry가 null이다. "
-			+ "개인정보 공개를 끈 글은 본인이 아니면 contact 값이 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 상품 사진과 첨부자료를 나눈다.")
+			+ "개인정보 공개를 끈 글은 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 상품 사진과 첨부자료를 나눈다.")
 	@GetMapping("/{postId}")
 	public ApiResponse<TradeDetailResponse> getDetail(
 		@Parameter(hidden = true) @AuthenticationPrincipal LoginMember loginMember, @PathVariable Long postId) {
