@@ -98,7 +98,7 @@ class MemberApiTest {
 			.employeeCount(12)
 			.description("설명")
 			.build()).getCompanyId();
-		subscriptionRepository.save(Subscription.startPaid(company, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now()));
+		subscriptionRepository.save(Subscription.startPaid(company, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now(), null));
 
 		mockMvc.perform(get("/api/v1/members/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
 			.andExpect(status().isOk())

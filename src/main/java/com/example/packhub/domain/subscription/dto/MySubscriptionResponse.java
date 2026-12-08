@@ -2,6 +2,7 @@ package com.example.packhub.domain.subscription.dto;
 
 import com.example.packhub.domain.subscription.entity.BillingCycle;
 import com.example.packhub.domain.subscription.entity.Payment;
+import com.example.packhub.domain.subscription.entity.PaymentMethod;
 import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import com.example.packhub.domain.subscription.entity.Plan;
 import com.example.packhub.domain.subscription.entity.PlanCode;
@@ -27,10 +28,11 @@ public record MySubscriptionResponse(
 ) {
 
 	/**
-	 * 결제수단은 중간 범위에서 실제 카드 등록이 없어 항상 null이다.
+	 * 결제수단은 자동결제할 카드다. 카드 없이 시작한 이용권(관리자 지급 등)이면 null이다.
 	 * 다음 결제 금액은 자동결제가 꺼져 있으면(해지 예약) null이다.
 	 */
-	public static MySubscriptionResponse of(Subscription subscription, Plan plan, List<Payment> recentPayments) {
+	public static MySubscriptionResponse of(Subscription subscription, Plan plan, PaymentMethod paymentMethod,
+		List<Payment> recentPayments) {
 		Long price = plan.priceOf(subscription.getBillingCycle());
 		return new MySubscriptionResponse(
 			subscription.getSubscriptionId(),
@@ -43,14 +45,19 @@ public record MySubscriptionResponse(
 			subscription.getCurrentPeriodEnd(),
 			subscription.getNextBillingDate(),
 			subscription.isAutoRenew(),
-			null,
+			paymentMethod == null ? null : PaymentMethodSummary.from(paymentMethod),
 			recentPayments.stream().map(RecentPayment::from).toList());
 	}
 
 	public record PlanSummary(Long planId, PlanCode code, String name) {
 	}
 
+	/** 카드 표시용. cardLast4는 토스가 일부를 가려서 주므로 '123*'처럼 *가 들어갈 수 있고, expiresYm은 토스가 주지 않아 null이다 */
 	public record PaymentMethodSummary(String cardBrand, String cardLast4, String expiresYm) {
+
+		static PaymentMethodSummary from(PaymentMethod method) {
+			return new PaymentMethodSummary(method.getCardBrand(), method.getCardLast4(), method.getExpiresYm());
+		}
 	}
 
 	public record RecentPayment(

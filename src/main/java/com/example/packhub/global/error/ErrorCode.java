@@ -47,6 +47,7 @@ public enum ErrorCode {
 	SUBSCRIPTION_ALREADY_ACTIVE(HttpStatus.CONFLICT, "이미 이용 중인 이용권이 있습니다."),
 	ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 주문입니다."),
 	ORDER_ALREADY_PROCESSED(HttpStatus.CONFLICT, "이미 처리된 주문입니다."),
+	PAYMENT_FAILED(HttpStatus.BAD_REQUEST, "결제에 실패했습니다."),
 
 	// 업체
 	SUBSCRIPTION_REQUIRED(HttpStatus.FORBIDDEN, "이용권을 결제한 뒤 이용할 수 있습니다."),

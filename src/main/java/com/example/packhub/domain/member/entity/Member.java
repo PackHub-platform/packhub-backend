@@ -41,6 +41,10 @@ public class Member extends BaseTimeEntity {
 	@Column(nullable = false, length = 30)
 	private MemberType memberType;
 
+	/** 토스페이먼츠 구매자 ID(UUID). 첫 결제 요청 때 MemberRepository.assignCustomerKey로 만든다 */
+	@Column(length = 64, unique = true)
+	private String customerKey;
+
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 30)
 	private Role role;

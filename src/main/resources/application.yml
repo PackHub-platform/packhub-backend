@@ -32,3 +32,8 @@ packhub:
     view-url-expiry: 1h # 조회 URL(presigned GET) 유효 시간
   verification:
     expose-code: false # true면 인증번호 발송 응답에 code를 넣는다. 로컬·개발 서버에서만 켠다
+  toss: # 토스페이먼츠 자동결제(빌링). "API 개별 연동 키"를 쓴다 (결제위젯 키 아님)
+    secret-key: ${TOSS_SECRET_KEY} # test_sk_* / live_sk_*. 서버 환경 변수로만 받는다. 저장소·프론트에 넣지 않는다
+    base-url: https://api.tosspayments.com # 테스트·라이브 같은 주소, 키로 구분한다
+  billing-key:
+    secret: ${BILLING_KEY_SECRET} # 빌링키 암호화 키(32바이트 Base64, `openssl rand -base64 32`). 나중에 AWS KMS로 옮길 수 있다

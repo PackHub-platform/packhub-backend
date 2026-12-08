@@ -1,6 +1,12 @@
 package com.example.packhub.domain.subscription;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.BDDMockito.given;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -13,17 +19,29 @@ import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.subscription.entity.BillingCycle;
+import com.example.packhub.domain.subscription.entity.CardKind;
 import com.example.packhub.domain.subscription.entity.Payment;
+import com.example.packhub.domain.subscription.entity.PaymentMethod;
 import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import com.example.packhub.domain.subscription.entity.Subscription;
 import com.example.packhub.domain.subscription.repository.PartnerConsultationRepository;
+import com.example.packhub.domain.subscription.repository.PaymentMethodRepository;
 import com.example.packhub.domain.subscription.repository.PaymentRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
+import com.example.packhub.domain.subscription.service.BillingKeyEncryptor;
 import com.example.packhub.global.security.jwt.JwtProvider;
+import com.example.packhub.global.toss.TossPaymentsClient;
+import com.example.packhub.global.toss.TossPaymentsException;
+import com.example.packhub.global.toss.dto.TossBilling;
+import com.example.packhub.global.toss.dto.TossCard;
+import com.example.packhub.global.toss.dto.TossPayment;
 import com.jayway.jsonpath.JsonPath;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Optional;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,11 +51,13 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
  * 결제 요청은 재시도를 위해 트랜잭션 밖에서 저장되므로(테스트 롤백 불가) 테스트마다 데이터를 직접 지운다.
+ * 토스페이먼츠는 가짜(TossPaymentsClient mock)로 바꾸고, 기본은 빌링키 발급·결제 승인 모두 성공이다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -46,6 +66,11 @@ class SubscriptionApiTest {
 
 	private static final long BASIC = 1L;
 	private static final long PARTNER = 3L;
+	private static final String AUTH_KEY = "bln_test_auth_key";
+	private static final String BILLING_KEY = "Z_t5vOvQxrj4499PeiJcjen28-V2RyqgYTwN44Rdzk0=";
+	private static final String PAYMENT_KEY = "tviva20261208150000test1";
+	private static final String RECEIPT_URL = "https://dashboard.tosspayments.com/receipt/test";
+	private static final TossCard HYUNDAI_CREDIT = new TossCard("61", "43301234****123*", "신용");
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -66,7 +91,16 @@ class SubscriptionApiTest {
 	private BusinessVerificationRepository businessVerificationRepository;
 
 	@Autowired
+	private PaymentMethodRepository paymentMethodRepository;
+
+	@Autowired
+	private BillingKeyEncryptor billingKeyEncryptor;
+
+	@Autowired
 	private JwtProvider jwtProvider;
+
+	@MockitoBean
+	private TossPaymentsClient tossPaymentsClient;
 
 	/** 결제·상담은 기업회원만 할 수 있어서 테스트마다 회원을 실제로 저장한다 */
 	private Long company;
@@ -78,11 +112,17 @@ class SubscriptionApiTest {
 		company = saveMember("sub-company@test.com", "010-9000-0001", MemberType.COMPANY);
 		otherCompany = saveMember("sub-company2@test.com", "010-9000-0002", MemberType.COMPANY);
 		general = saveMember("sub-general@test.com", "010-9000-0003", MemberType.GENERAL);
+
+		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
+			.willAnswer(invocation -> new TossBilling(invocation.getArgument(1), BILLING_KEY, HYUNDAI_CREDIT));
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willAnswer(invocation -> donePayment(invocation.getArgument(3), invocation.getArgument(2)));
 	}
 
 	@AfterEach
 	void cleanUp() {
 		paymentRepository.deleteAllInBatch();
+		paymentMethodRepository.deleteAllInBatch();
 		subscriptionRepository.deleteAllInBatch();
 		partnerConsultationRepository.deleteAllInBatch();
 		businessVerificationRepository.deleteAllInBatch();
@@ -169,13 +209,16 @@ class SubscriptionApiTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.orderNo").value(orderNo))
 			.andExpect(jsonPath("$.data.amount").value(29000))
-			.andExpect(jsonPath("$.data.methodSummary").value("테스트 결제"))
+			.andExpect(jsonPath("$.data.methodSummary").value("현대카드 · 123*"))
 			.andExpect(jsonPath("$.data.periodStart").value(today.toString()))
 			.andExpect(jsonPath("$.data.periodEnd").value(today.plusMonths(1).minusDays(1).toString()));
 
 		Payment paid = findPayment(orderNo);
 		assertThat(paid.getStatus()).isEqualTo(PaymentStatus.PAID);
 		assertThat(paid.getSubscriptionId()).isNotNull();
+		assertThat(paid.getPgTransactionId()).isEqualTo(PAYMENT_KEY);
+		assertThat(paid.getReceiptUrl()).isEqualTo(RECEIPT_URL);
+		assertThat(paid.getPaymentMethodId()).isNotNull();
 
 		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
 			.andExpect(status().isOk())
@@ -185,7 +228,8 @@ class SubscriptionApiTest {
 			.andExpect(jsonPath("$.data.nextBillingAmount").value(29000))
 			.andExpect(jsonPath("$.data.nextBillingDate").value(today.plusMonths(1).toString()))
 			.andExpect(jsonPath("$.data.autoRenew").value(true))
-			.andExpect(jsonPath("$.data.paymentMethod").isEmpty())
+			.andExpect(jsonPath("$.data.paymentMethod.cardBrand").value("현대카드"))
+			.andExpect(jsonPath("$.data.paymentMethod.cardLast4").value("123*"))
 			.andExpect(jsonPath("$.data.recentPayments.length()").value(1))
 			.andExpect(jsonPath("$.data.recentPayments[0].status").value("PAID"));
 	}
@@ -237,6 +281,132 @@ class SubscriptionApiTest {
 		confirm(company, "PH-20000101-000001")
 			.andExpect(status().isNotFound())
 			.andExpect(jsonPath("$.error.code").value("ORDER_NOT_FOUND"));
+	}
+
+	@Test
+	void 결제_요청은_토스_customerKey를_주고_같은_회원에게는_같은_값을_준다() throws Exception {
+		String first = customerKey(order(company, BASIC, "MONTHLY", true).andExpect(status().isOk()));
+		String second = customerKey(order(company, BASIC, "YEARLY", true).andExpect(status().isOk()));
+		String other = customerKey(order(otherCompany, BASIC, "MONTHLY", true).andExpect(status().isOk()));
+
+		assertThat(first).hasSizeGreaterThanOrEqualTo(22).isEqualTo(second).isNotEqualTo(other);
+		assertThat(memberRepository.findCustomerKey(company)).contains(first);
+	}
+
+	@Test
+	void 결제_승인은_빌링키를_발급받아_저장된_주문_금액으로_결제하고_빌링키를_암호화해_저장한다() throws Exception {
+		String orderResponse = order(company, BASIC, "MONTHLY", true).andReturn().getResponse().getContentAsString();
+		String orderNo = JsonPath.read(orderResponse, "$.data.orderNo");
+		String customerKey = JsonPath.read(orderResponse, "$.data.customerKey");
+
+		confirm(company, orderNo).andExpect(status().isOk());
+
+		verify(tossPaymentsClient).issueBillingKey(AUTH_KEY, customerKey);
+		verify(tossPaymentsClient).approveBilling(BILLING_KEY, customerKey, 29000L, orderNo,
+			"PackHub Basic 월간 이용권");
+		PaymentMethod method = paymentMethodRepository.findAll().get(0);
+		assertThat(method.getMemberId()).isEqualTo(company);
+		assertThat(method.getPgBillingKey()).isNotEqualTo(BILLING_KEY);
+		assertThat(billingKeyEncryptor.decrypt(method.getPgBillingKey())).isEqualTo(BILLING_KEY);
+		assertThat(method.getCardKind()).isEqualTo(CardKind.CREDIT);
+		assertThat(subscriptionRepository.findAll().get(0).getPaymentMethodId())
+			.isEqualTo(method.getPaymentMethodId());
+	}
+
+	@Test
+	void 빌링키_발급이_거절되면_주문이_실패로_남고_토스_안내_문구를_준다() throws Exception {
+		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		confirm(company, orderNo)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_FAILED"))
+			.andExpect(jsonPath("$.error.message").value("카드 정보를 다시 확인해주세요."));
+
+		Payment failed = findPayment(orderNo);
+		assertThat(failed.getStatus()).isEqualTo(PaymentStatus.FAILED);
+		assertThat(failed.getFailureReason()).isEqualTo("카드 정보를 다시 확인해주세요.");
+		verify(tossPaymentsClient, never()).approveBilling(anyString(), anyString(), anyLong(), anyString(),
+			anyString());
+		assertThat(subscriptionRepository.count()).isZero();
+		assertThat(paymentMethodRepository.count()).isZero();
+	}
+
+	@Test
+	void 결제_승인이_거절되면_주문이_실패로_남고_빌링키를_지운다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_PAYMENT", "한도초과 혹은 잔액부족으로 결제에 실패했습니다.",
+				null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		confirm(company, orderNo)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_FAILED"))
+			.andExpect(jsonPath("$.error.message").value("한도초과 혹은 잔액부족으로 결제에 실패했습니다."));
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(subscriptionRepository.count()).isZero();
+		assertThat(paymentMethodRepository.count()).isZero();
+	}
+
+	@Test
+	void 실패한_주문은_다시_승인할_수_없다() throws Exception {
+		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isBadRequest());
+
+		confirm(company, orderNo)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("ORDER_ALREADY_PROCESSED"));
+	}
+
+	@Test
+	void 승인_결과를_모르면_주문번호로_조회해_승인됐으면_성공으로_처리한다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.unknown(null, "결제사 응답이 없습니다.", null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+
+		confirm(company, orderNo).andExpect(status().isOk());
+
+		Payment paid = findPayment(orderNo);
+		assertThat(paid.getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(paid.getPgTransactionId()).isEqualTo(PAYMENT_KEY);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 승인_결과를_모르고_조회해도_결제가_없으면_실패로_처리한다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.unknown(null, "결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		confirm(company, orderNo)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_FAILED"));
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void authKey가_없으면_결제_승인이_400() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		mockMvc.perform(post("/api/v1/subscriptions/confirm")
+				.header(HttpHeaders.AUTHORIZATION, bearer(company))
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{"orderNo":"%s"}
+					""".formatted(orderNo)))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+		verify(tossPaymentsClient, never()).issueBillingKey(any(), any());
 	}
 
 	@Test
@@ -366,8 +536,14 @@ class SubscriptionApiTest {
 			.header(HttpHeaders.AUTHORIZATION, bearer(memberId))
 			.contentType(MediaType.APPLICATION_JSON)
 			.content("""
-				{"orderNo":"%s"}
-				""".formatted(orderNo)));
+				{"orderNo":"%s","authKey":"%s"}
+				""".formatted(orderNo, AUTH_KEY)));
+	}
+
+	/** 토스 결제 승인 성공 응답 (자동결제 승인·주문번호 조회 공용) */
+	private static TossPayment donePayment(String orderId, Long amount) {
+		return new TossPayment(PAYMENT_KEY, orderId, "DONE", amount,
+			OffsetDateTime.now(ZoneOffset.ofHours(9)), HYUNDAI_CREDIT, new TossPayment.Receipt(RECEIPT_URL));
 	}
 
 	/** 로그인이 필요한 API라 회원 토큰을 붙인다. 컨트롤러는 토큰 속 회원 ID(@CurrentMember)를 쓴다 */
@@ -378,7 +554,7 @@ class SubscriptionApiTest {
 	/** 두 달 전에 시작한 월 결제 이용권. 종료일이 한 달쯤 전이고, 만료 처리가 없어 상태는 ACTIVE로 남아 있다 */
 	private void saveExpiredSubscription(Long memberId) {
 		subscriptionRepository.save(
-			Subscription.startPaid(memberId, BASIC, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2)));
+			Subscription.startPaid(memberId, BASIC, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2), null));
 	}
 
 	/** 기업회원은 사업자 인증을 마친 상태로 만든다 (업체 등록·결제의 조건) */
@@ -404,5 +580,9 @@ class SubscriptionApiTest {
 
 	private String orderNo(ResultActions orderResult) throws Exception {
 		return JsonPath.read(orderResult.andReturn().getResponse().getContentAsString(), "$.data.orderNo");
+	}
+
+	private String customerKey(ResultActions orderResult) throws Exception {
+		return JsonPath.read(orderResult.andReturn().getResponse().getContentAsString(), "$.data.customerKey");
 	}
 }

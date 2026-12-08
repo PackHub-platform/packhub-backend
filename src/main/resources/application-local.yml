@@ -15,6 +15,10 @@ packhub:
   s3:
     bucket: ${S3_BUCKET:test-bucket} # 실제 이름은 .env에. 공개 저장소라 계정 번호가 든 버킷 이름은 올리지 않는다
     profile: packhub # ~/.aws/credentials의 [packhub] 열쇠를 쓴다. 서버(dev)에는 없어서 EC2 IAM 역할을 쓴다
+  toss:
+    secret-key: ${TOSS_SECRET_KEY:} # 토스 개발자센터의 테스트 시크릿 키를 .env에. 비워 두면 결제 승인만 실패한다
+  billing-key:
+    secret: ${BILLING_KEY_SECRET:bG9jYWwtb25seS1iaWxsaW5nLWtleS0wMTIzNDU2Nzg=} # 로컬 전용 값. 서버에서는 환경 변수를 쓴다
   cors:
     allowed-origins: # 프론트 로컬 개발 서버
       - http://localhost:3000
