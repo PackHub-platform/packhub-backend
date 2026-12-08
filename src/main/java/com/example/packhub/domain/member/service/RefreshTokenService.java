@@ -74,6 +74,15 @@ public class RefreshTokenService {
 			.ifPresent(token -> refreshTokenRepository.revokeIfActive(token.getRefreshTokenId(), LocalDateTime.now()));
 	}
 
+	/**
+	 * 회원의 모든 기기 토큰을 폐기한다 (계정 정지 등). 이미 받은 Access Token은 만료(최대 30분)까지 쓸 수 있고,
+	 * 그 뒤 재발급이 막혀 로그아웃된다.
+	 */
+	@Transactional
+	public void revokeAll(Long memberId) {
+		refreshTokenRepository.revokeAllActive(memberId, LocalDateTime.now());
+	}
+
 	public long getValiditySeconds() {
 		return jwtProperties.refreshTokenValidity().toSeconds();
 	}

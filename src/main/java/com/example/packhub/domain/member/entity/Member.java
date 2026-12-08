@@ -74,6 +74,11 @@ public class Member extends BaseTimeEntity {
 		return member;
 	}
 
+	/** 관리자가 정지(SUSPENDED)하거나 해제(ACTIVE)한다. 바꿔도 되는 상태인지는 MemberModerationService가 검사한다 */
+	public void changeStatus(MemberStatus status) {
+		this.status = status;
+	}
+
 	public void recordLogin(LocalDateTime loggedInAt) {
 		this.lastLoginAt = loggedInAt;
 	}
