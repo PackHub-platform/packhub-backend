@@ -154,13 +154,13 @@ public class TradeService {
 			.orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
 		Member writer = memberRepository.findById(post.getMemberId())
 			.orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
-		PostWriterResponse writerResponse = post.getCompanyId() == null ? PostWriterResponse.withoutCompany(post)
-			: companyRepository.findById(post.getCompanyId())
-				.map(company -> PostWriterResponse.of(post, company))
-				.orElseGet(() -> PostWriterResponse.withoutCompany(post));
+		Company company = post.getCompanyId() == null ? null
+			: companyRepository.findById(post.getCompanyId()).orElse(null);
+		PostWriterResponse writerResponse = company == null ? PostWriterResponse.withoutCompany(post)
+			: PostWriterResponse.of(post, company);
 
 		boolean isMine = post.getMemberId().equals(memberId);
-		PostContactResponse contact = PostContactResponse.of(post, writer, post.isContactPublic() || isMine);
+		PostContactResponse contact = PostContactResponse.of(post, writer, company, post.isContactPublic() || isMine);
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndPostId(memberId, postId);
 		return TradeDetailResponse.of(post, detail, postContentService.read(postId), isMine, favorited,
 			writerResponse, contact);

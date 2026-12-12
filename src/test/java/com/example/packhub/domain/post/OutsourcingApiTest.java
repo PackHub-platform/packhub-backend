@@ -284,6 +284,8 @@ class OutsourcingApiTest {
 			.andExpect(jsonPath("$.data.writer.name").value("팩허브 패키징"))
 			.andExpect(jsonPath("$.data.contact.isPublic").value(true))
 			.andExpect(jsonPath("$.data.contact.phone").value("010-9400-0001"))
+			// 연락시간은 업체 등록 때 넣은 영업시간이다
+			.andExpect(jsonPath("$.data.contact.hours").value("09:00 - 18:00"))
 			.andExpect(jsonPath("$.data.categories[0].categoryId").value(SUB_CATEGORY))
 			.andExpect(jsonPath("$.data.categories[0].parentId").value(PARENT_CATEGORY))
 			.andExpect(jsonPath("$.data.workTarget").value("식품 포장 필름"))

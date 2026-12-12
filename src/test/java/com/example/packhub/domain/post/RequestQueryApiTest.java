@@ -401,7 +401,7 @@ class RequestQueryApiTest {
 			.andExpect(jsonPath("$.data.contact.name").value("최유성"))
 			.andExpect(jsonPath("$.data.contact.phone").value("01093100001"))
 			.andExpect(jsonPath("$.data.contact.email").value("rq-q-owner@test.com"))
-			.andExpect(jsonPath("$.data.contact.hours").value(nullValue()))
+			.andExpect(jsonPath("$.data.contact.hours").value("09:00 - 18:00"))
 			.andExpect(jsonPath("$.data.item").value("지퍼 파우치"))
 			.andExpect(jsonPath("$.data.desiredPrice").value(6500000))
 			.andExpect(jsonPath("$.data.paymentTerms").value("협의 가능"))

@@ -69,7 +69,7 @@ public class OutsourcingController {
 	@Operation(summary = "외주 상세 조회 (8-2)",
 		description = "로그인 없이 조회할 수 있다. 마감된 외주도 볼 수 있고, 숨김·삭제된 외주는 404다. "
 			+ "로그인해서 보면 내 글일 때 isMine이, 관심으로 저장한 글일 때 favorited가 true다. "
-			+ "개인정보 공개를 끈 외주는 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. 첨부의 url은 1시간 동안만 열리는 조회용 주소다.")
+			+ "개인정보 공개를 끈 외주는 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. contact.hours는 글에 붙은 업체의 영업시간이고, 업체가 없는 글은 null이다. 첨부의 url은 1시간 동안만 열리는 조회용 주소다.")
 	@GetMapping("/{postId}")
 	public ApiResponse<OutsourcingDetailResponse> getDetail(
 		@Parameter(hidden = true) @AuthenticationPrincipal LoginMember loginMember, @PathVariable Long postId) {

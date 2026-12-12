@@ -163,7 +163,7 @@ public class OutsourcingService {
 			.orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
 
 		boolean isMine = post.getMemberId().equals(memberId);
-		PostContactResponse contact = PostContactResponse.of(post, writer, post.isContactPublic() || isMine);
+		PostContactResponse contact = PostContactResponse.of(post, writer, company, post.isContactPublic() || isMine);
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndPostId(memberId, postId);
 		return OutsourcingDetailResponse.of(post, detail, postContentService.read(postId), isMine, favorited,
 			PostWriterResponse.of(post, company), contact);
