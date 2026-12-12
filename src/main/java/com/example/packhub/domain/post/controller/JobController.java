@@ -54,7 +54,8 @@ public class JobController {
 	@Operation(summary = "구인구직 목록 조회 (6-1-a, 6-1-b)",
 		description = "로그인 없이 조회할 수 있다. jobType(OFFER·SEEK)은 필수이고 게시 중(OPEN)인 글만 나온다. 정렬은 최신순이다. "
 			+ "검색어는 제목이나 업체명(구인 글)에서 찾는다. categoryIds·regions·jobConditions는 여러 개 보낼 수 있고, 같은 필터 안은 OR, 필터끼리는 AND다. "
-			+ "regions에 NATIONWIDE가 있으면 지역 조건이 없다. 구직 글은 companyId·companyName이 null이다. "
+			+ "regions에 NATIONWIDE가 있으면 지역 조건이 없다. 구직 글은 companyId·companyName·companyLogoUrl이 null이다. "
+			+ "companyLogoUrl은 1시간 동안만 열리는 업체 로고 조회용 주소이고, 로고가 없는 업체도 null이다. "
 			+ "skills는 필요기술(구인)·보유기술(구직)을 입력한 순서대로 준다.")
 	@GetMapping
 	public ApiResponse<PostPageResponse<JobSummaryResponse>> search(
@@ -66,7 +67,7 @@ public class JobController {
 	@Operation(summary = "구인구직 상세 조회 (6-3 구인글, 6-2 구직공고)",
 		description = "로그인 없이 조회할 수 있다. 마감된 글도 볼 수 있고, 숨김·삭제된 글이나 구인구직이 아닌 글 번호면 404다. "
 			+ "구직 글은 writer의 companyId·name·industry가 null이다. "
-			+ "개인정보 공개를 끈 글은 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 나눈다.")
+			+ "개인정보 공개를 끈 글은 본인이 아니면 contact는 isPublic만 오고 name·phone·email·hours가 null이다. contact.hours는 글에 붙은 업체의 영업시간이고, 업체가 없는 글은 null이다. attachments는 attachType(IMAGE·DOCUMENT)으로 나눈다.")
 	@GetMapping("/{postId}")
 	public ApiResponse<JobDetailResponse> getDetail(
 		@Parameter(hidden = true) @AuthenticationPrincipal LoginMember loginMember, @PathVariable Long postId) {

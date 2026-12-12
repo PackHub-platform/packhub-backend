@@ -5,7 +5,9 @@ import com.example.packhub.domain.category.service.CategoryService;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.favorite.repository.FavoriteRepository;
+import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.entity.FilePurpose;
+import com.example.packhub.domain.file.service.FileService;
 import com.example.packhub.domain.filter.entity.Region;
 import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.member.repository.MemberRepository;
@@ -34,7 +36,9 @@ import com.example.packhub.global.error.ErrorCode;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
@@ -65,6 +69,7 @@ public class JobService {
 	private final CompanyMemberValidator companyMemberValidator;
 	private final MemberRepository memberRepository;
 	private final FavoriteRepository favoriteRepository;
+	private final FileService fileService;
 
 	/**
 	 * 등록하면 바로 게시(OPEN)된다. 저장 순서: Post(번호 받기) → PostJob·기술·자격·카테고리·필터·첨부(받은 번호 사용).
@@ -146,8 +151,28 @@ public class JobService {
 					Collectors.mapping(PostJobQualification::getContent, Collectors.toList())));
 		Set<Long> favoritePostIds = memberId == null || postIds.isEmpty() ? Set.of()
 			: Set.copyOf(favoriteRepository.findPostIds(memberId, postIds));
-		return PostPageResponse.of(page.map(card -> card.with(skills.getOrDefault(card.postId(), List.of()),
-			favoritePostIds.contains(card.postId()))));
+		Map<Long, String> logoUrls = findLogoUrls(page.getContent().stream()
+			.map(JobSummaryResponse::companyId).filter(Objects::nonNull).distinct().toList());
+		// 구직 글은 업체가 없어 companyId가 null이다 (불변 Map은 null 키로 찾으면 예외가 난다)
+		return PostPageResponse.of(page.map(card -> card.with(
+			card.companyId() == null ? null : logoUrls.get(card.companyId()),
+			skills.getOrDefault(card.postId(), List.of()), favoritePostIds.contains(card.postId()))));
+	}
+
+	/** 카드마다 업체를 따로 찾지 않고 한 페이지 업체들의 로고 주소를 한 번에 만든다 (업체 1번 + 파일 1번 조회) */
+	private Map<Long, String> findLogoUrls(List<Long> companyIds) {
+		if (companyIds.isEmpty()) {
+			return Map.of();
+		}
+		Map<Long, Long> logoFileIds = companyRepository.findAllById(companyIds).stream()
+			.filter(company -> company.getLogoFileId() != null)
+			.collect(Collectors.toMap(Company::getCompanyId, Company::getLogoFileId));
+		Map<Long, File> files = fileService.findFiles(List.copyOf(logoFileIds.values())).stream()
+			.collect(Collectors.toMap(File::getFileId, Function.identity()));
+		return logoFileIds.entrySet().stream()
+			.filter(entry -> files.containsKey(entry.getValue()))
+			.collect(Collectors.toMap(Map.Entry::getKey,
+				entry -> fileService.viewUrl(files.get(entry.getValue()).getStorageKey())));
 	}
 
 	/**
@@ -164,10 +189,10 @@ public class JobService {
 			.orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
 		Member writer = memberRepository.findById(post.getMemberId())
 			.orElseThrow(() -> new BusinessException(ErrorCode.POST_NOT_FOUND));
-		PostWriterResponse writerResponse = post.getCompanyId() == null ? PostWriterResponse.withoutCompany(post)
-			: companyRepository.findById(post.getCompanyId())
-				.map(company -> PostWriterResponse.of(post, company))
-				.orElseGet(() -> PostWriterResponse.withoutCompany(post));
+		Company company = post.getCompanyId() == null ? null
+			: companyRepository.findById(post.getCompanyId()).orElse(null);
+		PostWriterResponse writerResponse = company == null ? PostWriterResponse.withoutCompany(post)
+			: PostWriterResponse.of(post, company);
 
 		Map<QualificationType, List<String>> qualifications = postJobQualificationRepository
 			.findByPostIdOrderByPostJobQualificationIdAsc(postId).stream()
@@ -175,7 +200,7 @@ public class JobService {
 				Collectors.mapping(PostJobQualification::getContent, Collectors.toList())));
 
 		boolean isMine = post.getMemberId().equals(memberId);
-		PostContactResponse contact = PostContactResponse.of(post, writer, post.isContactPublic() || isMine);
+		PostContactResponse contact = PostContactResponse.of(post, writer, company, post.isContactPublic() || isMine);
 		boolean favorited = memberId != null && favoriteRepository.existsByMemberIdAndPostId(memberId, postId);
 		return JobDetailResponse.of(post, detail, qualifications.getOrDefault(QualificationType.SKILL, List.of()),
 			qualifications.getOrDefault(QualificationType.CERTIFICATE, List.of()), postContentService.read(postId),

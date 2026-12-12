@@ -3,6 +3,8 @@ package com.example.packhub.domain.post;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
@@ -12,6 +14,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.example.packhub.TestcontainersConfiguration;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
+import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.repository.FileRepository;
 import com.example.packhub.domain.filter.entity.JobCondition;
 import com.example.packhub.domain.member.entity.Member;
@@ -36,6 +39,7 @@ import com.example.packhub.global.security.jwt.JwtProvider;
 import com.jayway.jsonpath.JsonPath;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -56,7 +60,7 @@ import org.springframework.test.web.servlet.ResultActions;
  */
 @SpringBootTest
 @AutoConfigureMockMvc
-@Import(TestcontainersConfiguration.class)
+@Import({TestcontainersConfiguration.class, RequestQueryApiTest.FakeS3Config.class})
 class JobApiTest {
 
 	/** 직무 분류 기초 데이터: 20200 = 대분류 "인쇄", 20201 = 그 아래 "그라비아 인쇄", 20101 = "동판·제판"의 "그라비아 동판 조각" */
@@ -264,6 +268,28 @@ class JobApiTest {
 	}
 
 	@Test
+	void 구인_목록_카드에는_업체_로고_주소가_붙고_로고가_없는_업체와_구직_글은_null이다() throws Exception {
+		Long logoOwner = saveMember("job-logo@test.com", "010-9600-0004", MemberType.COMPANY);
+		Long logoFileId = fileRepository.save(File.register(logoOwner, "로고.png",
+			"company-logo/" + logoOwner + "/" + UUID.randomUUID() + ".png", "image/png", 1024)).getFileId();
+		Long logoCompanyId = companyRepository.save(companyBuilder(logoOwner).logoFileId(logoFileId).build())
+			.getCompanyId();
+		Long withLogo = createdId(create(logoOwner, body("OFFER", "로고 있는 업체 구인", JOB_SUB)));
+		Long withoutLogo = createdId(create(owner, body("OFFER", "로고 없는 업체 구인", JOB_SUB)));
+		createdId(create(general, body("SEEK", "구직 글", JOB_SUB)));
+		String logoKey = fileRepository.findById(logoFileId).orElseThrow().getStorageKey();
+
+		mockMvc.perform(get("/api/v1/jobs").param("jobType", "OFFER"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.content[*].postId").value(contains(withoutLogo.intValue(), withLogo.intValue())))
+			.andExpect(jsonPath("$.data.content[0].companyLogoUrl").value(nullValue()))
+			.andExpect(jsonPath("$.data.content[1].companyId").value(logoCompanyId))
+			.andExpect(jsonPath("$.data.content[1].companyLogoUrl").value(containsString(logoKey)));
+		mockMvc.perform(get("/api/v1/jobs").param("jobType", "SEEK"))
+			.andExpect(jsonPath("$.data.content[0].companyLogoUrl").value(nullValue()));
+	}
+
+	@Test
 	void jobType이_없으면_400이다() throws Exception {
 		mockMvc.perform(get("/api/v1/jobs"))
 			.andExpect(status().isBadRequest());
@@ -312,7 +338,9 @@ class JobApiTest {
 			.andExpect(jsonPath("$.data.categories[0].parentName").value("인쇄"))
 			.andExpect(jsonPath("$.data.jobConditions[0].label").value("2교대"))
 			.andExpect(jsonPath("$.data.writer.companyId").value(ownerCompanyId))
-			.andExpect(jsonPath("$.data.contact.phone").value("010-9600-0001"));
+			.andExpect(jsonPath("$.data.contact.phone").value("010-9600-0001"))
+			// 연락시간은 업체 등록 때 넣은 영업시간이다
+			.andExpect(jsonPath("$.data.contact.hours").value("09:00 - 18:00"));
 	}
 
 	@Test
@@ -324,7 +352,9 @@ class JobApiTest {
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.data.status").value("CLOSED"))
 			.andExpect(jsonPath("$.data.writer.memberId").value(general))
-			.andExpect(jsonPath("$.data.writer.companyId").doesNotExist());
+			.andExpect(jsonPath("$.data.writer.companyId").doesNotExist())
+			// 업체가 없는 글은 연락시간도 없다
+			.andExpect(jsonPath("$.data.contact.hours").value(nullValue()));
 	}
 
 	@Test
@@ -436,7 +466,11 @@ class JobApiTest {
 	}
 
 	private Long saveCompany(Long memberId) {
-		return companyRepository.save(Company.builder()
+		return companyRepository.save(companyBuilder(memberId).build()).getCompanyId();
+	}
+
+	private Company.CompanyBuilder companyBuilder(Long memberId) {
+		return Company.builder()
 			.memberId(memberId)
 			.name("팩허브 푸드")
 			.industry("그라비아 인쇄")
@@ -447,7 +481,6 @@ class JobApiTest {
 			.representativeName("홍길동")
 			.foundedDate(LocalDate.of(2015, 3, 2))
 			.employeeCount(12)
-			.description("설명")
-			.build()).getCompanyId();
+			.description("설명");
 	}
 }
