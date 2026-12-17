@@ -38,6 +38,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -46,17 +47,21 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 이용권·결제 (토스페이먼츠 자동결제).
  * 1. 결제 요청: Payment를 PENDING 주문으로 저장하고, 토스 카드 등록창에 쓸 customerKey를 돌려준다.
  * 2. 프론트가 토스 카드 등록창(requestBillingAuth)을 띄우고, successUrl로 authKey를 받는다.
  * 3. 결제 승인: authKey로 빌링키를 발급받고, 빌링키로 첫 결제를 승인한 뒤 카드·이용권을 저장한다.
+ * 4. 정기결제: 다음 결제일에 저장된 카드로 결제한다 (SubscriptionRenewalScheduler). 실패하면 하루 간격으로 3번 더 시도하고, 끝내 실패하면 만료한다.
  * 결제 요청·승인은 사업자 인증을 마친 기업회원만 할 수 있다. 현재 이용권 조회는 누구나 할 수 있고, 일반회원은 이용권이 없어 빈 응답이다.
- * TODO(기말): 다음 결제일마다 빌링키로 자동결제(스케줄러), 실패 재시도·만료, 해지, 카드 변경, 환불, 웹훅, 토스와 결제 내역 대사.
+ * TODO: 환불, 웹훅, 토스와 결제 내역 대사.
  */
 @Slf4j
 @Service
@@ -64,13 +69,8 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional(readOnly = true)
 public class SubscriptionService {
 
-	/**
-	 * 이용 중으로 보는 상태. 이 상태이면서 종료일(currentPeriodEnd)이 오늘 이후인 이용권이 있으면 새로 결제할 수 없다.
-	 * 종료일 당일까지 이용할 수 있다 (다음 결제일이 종료일 다음 날).
-	 * TODO(기말): 기간이 끝난 이용권의 상태를 EXPIRED로 바꾸는 처리(자동결제와 함께). 지금은 상태가 ACTIVE로 남는다.
-	 */
-	private static final List<SubscriptionStatus> IN_USE = List.of(SubscriptionStatus.ACTIVE,
-		SubscriptionStatus.CANCEL_SCHEDULED);
+	/** 정기결제는 결제일 포함 최대 이 횟수만큼 하루 간격으로 시도한다 (첫 시도 + 재시도 3번, 2026-12-17 대표님 결정) */
+	private static final int MAX_RENEWAL_ATTEMPTS = 4;
 	private static final DateTimeFormatter ORDER_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
 	private static final int MAX_ORDER_NO_ATTEMPTS = 3;
 	/** 결제 요청 후 이 시간 안에 승인해야 한다. 카드 등록·본인인증에 충분하고, 그사이 플랜 가격이 바뀔 가능성은 작다 */
@@ -92,6 +92,7 @@ public class SubscriptionService {
 	private final BusinessVerificationService businessVerificationService;
 	private final TossPaymentsClient tossPaymentsClient;
 	private final BillingKeyEncryptor billingKeyEncryptor;
+	private final PlatformTransactionManager transactionManager;
 
 	/** 로컬·개발 서버에서만 true. 결제 승인 요청의 TossPayments-Test-Code(토스 에러 재현)를 토스로 넘긴다 */
 	@Value("${packhub.toss.test-code-enabled:false}")
@@ -189,6 +190,19 @@ public class SubscriptionService {
 		PaymentMethod method = paymentMethodRepository.findById(order.getPaymentMethodId()).orElseThrow();
 
 		TossCheck check = checkWithToss(order, true);
+		if (order.isRenewal()) {
+			Subscription subscription = subscriptionRepository.findById(order.getSubscriptionId()).orElseThrow();
+			if (check.isPaid()) {
+				completeRenewal(order, subscription, method, check.paid());
+				log.info("결과를 모르던 정기결제를 확인했다: 결제 완료, orderNo={}", orderNo);
+			} else if (check.isFailed()) {
+				failRenewal(order, subscription, method, check.failureReason());
+				log.info("결과를 모르던 정기결제를 확인했다: 결제 안 됨, orderNo={}", orderNo);
+			} else {
+				warnIfLongUnconfirmed(order);
+			}
+			return;
+		}
 		if (check.isPaid()) {
 			completeOrder(order, method, check.paid());
 			log.info("결과를 모르던 결제를 확인했다: 결제 완료, orderNo={}", orderNo);
@@ -196,10 +210,164 @@ public class SubscriptionService {
 			discardCard(method, billingKeyEncryptor.decrypt(method.getPgBillingKey()));
 			order.fail(check.failureReason());
 			log.info("결과를 모르던 결제를 확인했다: 결제 안 됨, orderNo={}", orderNo);
-		} else if (order.getUpdatedAt().isBefore(LocalDateTime.now().minus(OPERATOR_CHECK_AFTER))) {
-			log.error("결제 결과를 {}분 넘게 확인하지 못했다. 토스 상점관리자에서 직접 확인해야 한다: orderNo={}",
-				OPERATOR_CHECK_AFTER.toMinutes(), orderNo);
+		} else {
+			warnIfLongUnconfirmed(order);
 		}
+	}
+
+	private void warnIfLongUnconfirmed(Payment order) {
+		if (order.getUpdatedAt().isBefore(LocalDateTime.now().minus(OPERATOR_CHECK_AFTER))) {
+			log.error("결제 결과를 {}분 넘게 확인하지 못했다. 토스 상점관리자에서 직접 확인해야 한다: orderNo={}",
+				OPERATOR_CHECK_AFTER.toMinutes(), order.getOrderNo());
+		}
+	}
+
+	/** 정기결제할 이용권 ID (스케줄러가 하나씩 renew를 부른다) */
+	public List<Long> findSubscriptionIdsDueForRenewal() {
+		return subscriptionRepository.findIdsDueForRenewal(SubscriptionRepository.RENEWING, LocalDate.now());
+	}
+
+	/** 해지 예약했고 이용기간이 끝난 이용권 ID (스케줄러가 하나씩 expireIfEnded를 부른다) */
+	public List<Long> findSubscriptionIdsToExpire() {
+		return subscriptionRepository.findIdsEndedWithStatus(SubscriptionStatus.CANCEL_SCHEDULED, LocalDate.now());
+	}
+
+	/**
+	 * 정기결제 (11-10). 두 단계로 나눠 각각 커밋한다.
+	 * 1. 주문을 결과 확인 필요(UNCONFIRMED) 상태로 저장한다. 결제 도중 서버가 꺼져도 주문이 남아 있어,
+	 *    결제 확인 스케줄러(reconcile)가 토스에 조회해 확정한다. 다음 날 같은 결제를 또 하는 일(이중 결제)을 막는다.
+	 * 2. 저장된 카드로 결제하고 결과에 따라 이용기간 연장 / 결제 실패(재시도 또는 만료) / 확인 필요로 남긴다.
+	 * 두 단계 모두 결제 승인처럼 회원 행을 잠그고 READ_COMMITTED로 실행한다.
+	 */
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
+	public void renew(Long subscriptionId) {
+		TransactionTemplate transaction = readCommittedTransaction();
+		String orderNo = null;
+		for (int attempt = 1; ; attempt++) {
+			try {
+				orderNo = transaction.execute(status -> createRenewalOrder(subscriptionId));
+				break;
+			} catch (DataIntegrityViolationException e) {
+				// 같은 순간 다른 주문이 같은 주문번호를 받았다. 결제 요청과 같이 다시 시도한다
+				if (attempt == MAX_ORDER_NO_ATTEMPTS) {
+					throw e;
+				}
+			}
+		}
+		if (orderNo != null) {
+			String renewalOrderNo = orderNo;
+			transaction.executeWithoutResult(status -> chargeRenewal(renewalOrderNo));
+		}
+	}
+
+	/** 해지 예약한 이용권의 이용기간이 끝났으면 만료하고 카드(빌링키)를 지운다 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void expireIfEnded(Long subscriptionId) {
+		Long memberId = subscriptionRepository.findMemberIdBySubscriptionId(subscriptionId).orElseThrow();
+		memberRepository.findForUpdateByMemberId(memberId);
+		Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
+		if (subscription.isCancelScheduled() && subscription.getCurrentPeriodEnd().isBefore(LocalDate.now())) {
+			expire(subscription);
+			log.info("해지 예약한 이용권의 이용기간이 끝나 만료했다: subscriptionId={}", subscriptionId);
+		}
+	}
+
+	/**
+	 * 정기결제 1단계: 결제할 차례면 주문을 만들어 주문번호를 돌려준다. 아니면 null.
+	 * 결과를 확인 중인 결제가 있거나, 오늘 이미 시도했으면 건너뛴다. 카드가 없으면(관리자 지급 등) 결제하지 않고 만료한다.
+	 */
+	private String createRenewalOrder(Long subscriptionId) {
+		// 잠그기 전에 이용권 엔티티를 읽어 두면 잠근 뒤에도 예전 값을 쓰게 되므로, 회원 ID만 먼저 읽는다
+		Long memberId = subscriptionRepository.findMemberIdBySubscriptionId(subscriptionId).orElseThrow();
+		memberRepository.findForUpdateByMemberId(memberId);
+		Subscription subscription = subscriptionRepository.findById(subscriptionId).orElseThrow();
+		LocalDate today = LocalDate.now();
+		if (!subscription.isRenewalDue(today)
+			|| paymentRepository.existsByMemberIdAndStatus(memberId, PaymentStatus.UNCONFIRMED)
+			|| paymentRepository.existsBySubscriptionIdAndCreatedAtGreaterThanEqual(subscriptionId,
+				today.atStartOfDay())) {
+			return null;
+		}
+		PaymentMethod method = findPaymentMethod(subscription.getPaymentMethodId());
+		if (method == null || method.isDeleted()) {
+			expire(subscription);
+			log.info("자동결제할 카드가 없어 이용권을 만료했다: subscriptionId={}", subscriptionId);
+			return null;
+		}
+		Long planId = subscription.getPendingPlanId() != null ? subscription.getPendingPlanId()
+			: subscription.getPlanId();
+		Plan plan = planRepository.findById(planId).orElseThrow();
+		Payment order = Payment.renewal(nextOrderNo(), subscription, plan, method);
+		order.markUnconfirmed();
+		return paymentRepository.saveAndFlush(order).getOrderNo();
+	}
+
+	/** 정기결제 2단계: 1단계에서 만든 주문을 결제한다 */
+	private void chargeRenewal(String orderNo) {
+		Long memberId = paymentRepository.findMemberIdByOrderNo(orderNo).orElseThrow();
+		memberRepository.findForUpdateByMemberId(memberId);
+		Payment order = paymentRepository.findForUpdateByOrderNo(orderNo).orElseThrow();
+		if (!order.isUnconfirmed()) {
+			return; // 그사이 결제 확인 스케줄러가 확정했다
+		}
+		Subscription subscription = subscriptionRepository.findById(order.getSubscriptionId()).orElseThrow();
+		PaymentMethod method = paymentMethodRepository.findById(order.getPaymentMethodId()).orElseThrow();
+		String customerKey = memberRepository.findCustomerKey(memberId).orElseThrow();
+
+		TossCheck result = charge(order, billingKeyEncryptor.decrypt(method.getPgBillingKey()), customerKey, null);
+		if (result.isPaid()) {
+			completeRenewal(order, subscription, method, result.paid());
+		} else if (result.isFailed()) {
+			failRenewal(order, subscription, method, result.failureReason());
+		} else {
+			log.warn("정기결제 결과를 모른다. 결제 확인 스케줄러가 다시 조회한다: orderNo={}", orderNo);
+		}
+	}
+
+	/** 정기결제 성공: 이용기간을 늘리고(이번에 결제한 플랜으로) 주문을 결제 완료로 바꾼다 */
+	private void completeRenewal(Payment order, Subscription subscription, PaymentMethod method,
+		TossPayment approved) {
+		subscription.renew(order.getPlanId());
+		order.complete(subscription, method, approved.paymentKey(), approved.receiptUrl(), paidAt(approved));
+		log.info("정기결제 완료: orderNo={}, subscriptionId={}", order.getOrderNo(), subscription.getSubscriptionId());
+	}
+
+	/**
+	 * 정기결제 실패: 주문을 FAILED로 남긴다. 결제일부터 센 실패가 최대 횟수에 닿으면 만료하고, 아니면 다음 날 다시 시도한다.
+	 * 재시도할 때는 카드(빌링키)를 지우지 않는다. 한도가 풀리거나 카드를 바꾸면 다음 시도에 결제될 수 있다.
+	 */
+	private void failRenewal(Payment order, Subscription subscription, PaymentMethod method, String reason) {
+		order.fail(reason);
+		paymentRepository.flush();
+		if (subscription.getNextBillingDate() == null) {
+			return; // 결과를 확인하는 동안 해지 예약했다. 이용기간이 끝나면 만료 처리로 끝난다
+		}
+		long failures = paymentRepository.countBySubscriptionIdAndStatusAndCreatedAtGreaterThanEqual(
+			subscription.getSubscriptionId(), PaymentStatus.FAILED, subscription.getNextBillingDate().atStartOfDay());
+		if (failures >= MAX_RENEWAL_ATTEMPTS) {
+			expire(subscription);
+			log.info("정기결제가 {}번 실패해 이용권을 만료했다: subscriptionId={}", failures,
+				subscription.getSubscriptionId());
+		} else {
+			subscription.markPaymentFailed();
+			log.info("정기결제 실패 ({}/{}), 다음 날 다시 시도한다: orderNo={}", failures, MAX_RENEWAL_ATTEMPTS,
+				order.getOrderNo());
+		}
+	}
+
+	/** 이용권 만료: 새로 결제할 때는 카드를 다시 등록하므로 이 카드(빌링키)는 더 쓰지 않는다 */
+	private void expire(Subscription subscription) {
+		subscription.expire();
+		PaymentMethod method = findPaymentMethod(subscription.getPaymentMethodId());
+		if (method != null && !method.isDeleted()) {
+			discardCard(method, billingKeyEncryptor.decrypt(method.getPgBillingKey()));
+		}
+	}
+
+	private TransactionTemplate readCommittedTransaction() {
+		TransactionTemplate transaction = new TransactionTemplate(transactionManager);
+		transaction.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+		return transaction;
 	}
 
 	/** 결과를 다시 확인할(UNCONFIRMED) 주문번호 */
@@ -274,8 +442,7 @@ public class SubscriptionService {
 
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
 	public MySubscriptionResponse getMySubscription(Long memberId) {
-		return subscriptionRepository
-			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
+		return subscriptionRepository.findInUse(memberId, LocalDate.now())
 			.map(subscription -> toResponse(subscription, memberId))
 			.orElse(null);
 	}
@@ -284,8 +451,7 @@ public class SubscriptionService {
 	private Subscription lockSubscriptionInUse(Long memberId) {
 		companyMemberValidator.validate(memberId);
 		memberRepository.findForUpdateByMemberId(memberId);
-		return subscriptionRepository
-			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
+		return subscriptionRepository.findInUse(memberId, LocalDate.now())
 			.orElseThrow(() -> new BusinessException(ErrorCode.SUBSCRIPTION_NOT_FOUND));
 	}
 
@@ -300,10 +466,12 @@ public class SubscriptionService {
 			paymentRepository.findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(memberId, PaymentStatus.PAID));
 	}
 
-	/** 이용 기간이 남은(종료일이 오늘 이후인) 이용권이 있는지. 업체 등록처럼 이용권이 있어야 쓸 수 있는 기능에서 확인한다 */
+	/**
+	 * 이용 중인 이용권이 있는지. 업체 등록처럼 이용권이 있어야 쓸 수 있는 기능에서 확인한다.
+	 * 정기결제 재시도 중(PAYMENT_FAILED)에도 이용 중이고, 해지 예약은 종료일 당일까지 이용 중이다 (SubscriptionRepository.findInUse)
+	 */
 	public boolean hasSubscriptionInUse(Long memberId) {
-		return subscriptionRepository.existsByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE,
-			LocalDate.now());
+		return subscriptionRepository.findInUse(memberId, LocalDate.now()).isPresent();
 	}
 
 	private Plan getPayablePlan(Long planId) {
@@ -350,26 +518,33 @@ public class SubscriptionService {
 	 */
 	private TossPayment approve(Payment order, PaymentMethod method, String billingKey, String customerKey,
 		String testCode) {
-		try {
-			return tossPaymentsClient.approveBilling(billingKey, customerKey, order.getAmount(), order.getOrderNo(),
-				orderName(order), testCode);
-		} catch (TossPaymentsException e) {
-			if (!e.isResultUnknown()) {
-				discardCard(method, billingKey);
-				throw fail(order, e.getMessage());
-			}
+		TossCheck result = charge(order, billingKey, customerKey, testCode);
+		if (result.isPaid()) {
+			return result.paid();
 		}
-		// 방금 승인을 보냈으므로 "결제 없음"은 아직 처리 중이라서일 수 있다. 여기서는 실패로 보지 않는다
-		TossCheck check = checkWithToss(order, false);
-		if (check.isPaid()) {
-			return check.paid();
-		}
-		if (check.isFailed()) {
+		if (result.isFailed()) {
 			discardCard(method, billingKey);
-			throw fail(order, check.failureReason());
+			throw fail(order, result.failureReason());
 		}
 		order.markUnconfirmed();
 		throw new PaymentResultUnknownException();
+	}
+
+	/**
+	 * 빌링키로 주문 금액을 결제하고 결과를 정한다 (첫 결제·정기결제 공용). 카드나 주문 상태는 바꾸지 않는다.
+	 * 토스가 거절하면 결제 안 됨, 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해 정한다.
+	 */
+	private TossCheck charge(Payment order, String billingKey, String customerKey, String testCode) {
+		try {
+			return TossCheck.paid(tossPaymentsClient.approveBilling(billingKey, customerKey, order.getAmount(),
+				order.getOrderNo(), orderName(order), testCode));
+		} catch (TossPaymentsException e) {
+			if (!e.isResultUnknown()) {
+				return TossCheck.failed(Objects.requireNonNullElse(e.getMessage(), NOT_APPROVED_MESSAGE));
+			}
+		}
+		// 방금 승인을 보냈으므로 "결제 없음"은 아직 처리 중이라서일 수 있다. 여기서는 실패로 보지 않는다
+		return checkWithToss(order, false);
 	}
 
 	/**

@@ -71,7 +71,10 @@ public class SubscriptionController {
 	}
 
 	@Operation(summary = "현재 이용권 조회 (11-5)", description = "이용 중인 이용권이 없으면 data가 없다. "
-		+ "customerKey는 결제수단 변경(11-8) 때 토스 카드 등록창을 여는 데 쓴다.")
+		+ "customerKey는 결제수단 변경(11-8) 때 토스 카드 등록창을 여는 데 쓴다. "
+			+ "status: ACTIVE(이용 중), CANCEL_SCHEDULED(해지 예약, 종료일까지 이용), "
+			+ "PAYMENT_FAILED(정기결제 실패로 재시도 중, 이용 가능 = 요금 미납). 정기결제는 매일 오전 10시에 하고, "
+			+ "실패하면 하루 간격으로 3번 더 시도한 뒤 만료한다.")
 	@GetMapping("/me")
 	public ApiResponse<MySubscriptionResponse> getMySubscription(@CurrentMember Long memberId) {
 		return ApiResponse.ok(subscriptionService.getMySubscription(memberId));

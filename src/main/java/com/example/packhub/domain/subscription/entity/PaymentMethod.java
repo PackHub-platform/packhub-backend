@@ -75,6 +75,10 @@ public class PaymentMethod extends BaseTimeEntity {
 		this.deletedAt = LocalDateTime.now();
 	}
 
+	public boolean isDeleted() {
+		return deletedAt != null;
+	}
+
 	/** 결제 내역에 남길 결제수단 요약 (예: 현대카드 · 123*) */
 	public String summary() {
 		return cardLast4 == null ? cardBrand : cardBrand + " · " + cardLast4;

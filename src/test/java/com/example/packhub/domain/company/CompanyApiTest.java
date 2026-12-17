@@ -351,8 +351,10 @@ class CompanyApiTest {
 	@Test
 	void 기간이_끝난_이용권으로는_등록할_수_없다() throws Exception {
 		Long expired = saveMember("co-expired@test.com", "010-9100-0004", MemberType.COMPANY);
-		subscriptionRepository.save(
-			Subscription.startPaid(expired, BASIC_PLAN, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2), null));
+		Subscription ended = Subscription.startPaid(expired, BASIC_PLAN, BillingCycle.MONTHLY,
+			LocalDate.now().minusMonths(2), null);
+		ended.expire(); // 이용기간이 끝나면 스케줄러가 만료한다
+		subscriptionRepository.save(ended);
 
 		register(expired, minimalBody(SUB_CATEGORY))
 			.andExpect(status().isForbidden())

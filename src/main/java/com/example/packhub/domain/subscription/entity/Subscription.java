@@ -95,6 +95,48 @@ public class Subscription extends BaseTimeEntity {
 		return status == SubscriptionStatus.CANCEL_SCHEDULED;
 	}
 
+	/** 정기결제 대상인지: 자동결제가 켜져 있고, 이용 중(또는 결제 실패로 재시도 중)이며, 결제일이 됐다 */
+	public boolean isRenewalDue(LocalDate today) {
+		return autoRenew
+			&& (status == SubscriptionStatus.ACTIVE || status == SubscriptionStatus.PAYMENT_FAILED)
+			&& nextBillingDate != null && !nextBillingDate.isAfter(today);
+	}
+
+	/**
+	 * 정기결제 성공: 이용기간을 한 주기 늘린다. 이번 결제의 플랜(변경 예약이 있었으면 그 플랜)으로 바꾼다.
+	 * 결제 확인 중에 해지 예약을 했으면 해지 예약 상태는 그대로 둔다 (이미 결제된 기간은 이용한다).
+	 *
+	 * @param paidPlanId 이번에 결제한 플랜
+	 */
+	public void renew(Long paidPlanId) {
+		LocalDate start = currentPeriodEnd.plusDays(1);
+		this.planId = paidPlanId;
+		if (paidPlanId.equals(pendingPlanId)) {
+			this.pendingPlanId = null;
+		}
+		this.currentPeriodStart = start;
+		this.currentPeriodEnd = billingCycle.periodEnd(start);
+		if (status != SubscriptionStatus.CANCEL_SCHEDULED) {
+			this.status = SubscriptionStatus.ACTIVE;
+			this.nextBillingDate = currentPeriodEnd.plusDays(1);
+		}
+	}
+
+	/** 정기결제 실패: 재시도하는 동안 서비스는 계속 이용한다 ("요금 미납"). 다음 결제일은 원래 날짜 그대로 둔다 */
+	public void markPaymentFailed() {
+		if (status == SubscriptionStatus.ACTIVE) {
+			this.status = SubscriptionStatus.PAYMENT_FAILED;
+		}
+	}
+
+	/** 이용 종료: 해지 예약한 이용기간이 끝났거나, 정기결제가 끝내 실패했다. 다시 쓰려면 새로 결제해야 한다 */
+	public void expire() {
+		this.status = SubscriptionStatus.EXPIRED;
+		this.autoRenew = false;
+		this.nextBillingDate = null;
+		this.pendingPlanId = null;
+	}
+
 	/** 다음 정기결제부터 쓸 카드를 바꾼다 */
 	public void changePaymentMethod(Long paymentMethodId) {
 		this.paymentMethodId = paymentMethodId;

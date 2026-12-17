@@ -34,12 +34,14 @@ import com.example.packhub.domain.subscription.entity.Payment;
 import com.example.packhub.domain.subscription.entity.PaymentMethod;
 import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import com.example.packhub.domain.subscription.entity.Subscription;
+import com.example.packhub.domain.subscription.entity.SubscriptionStatus;
 import com.example.packhub.domain.subscription.repository.PartnerConsultationRepository;
 import com.example.packhub.domain.subscription.repository.PaymentMethodRepository;
 import com.example.packhub.domain.subscription.repository.PaymentRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
 import com.example.packhub.domain.subscription.service.BillingKeyEncryptor;
 import com.example.packhub.domain.subscription.service.PaymentReconcileScheduler;
+import com.example.packhub.domain.subscription.service.SubscriptionRenewalScheduler;
 import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.example.packhub.global.toss.TossPaymentsClient;
@@ -53,6 +55,7 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
@@ -133,6 +136,10 @@ class SubscriptionApiTest {
 	/** 테스트 중에 스케줄러가 저절로 돌지 않게 한다. 다시 조회는 subscriptionService.reconcile을 직접 부른다 */
 	@MockitoBean
 	private PaymentReconcileScheduler paymentReconcileScheduler;
+
+	/** 정기결제 스케줄러도 저절로 돌지 않게 한다. 테스트에서는 runRenewal()로 직접 돌린다 */
+	@MockitoBean
+	private SubscriptionRenewalScheduler subscriptionRenewalScheduler;
 
 	/** 결제·상담은 기업회원만 할 수 있어서 테스트마다 회원을 실제로 저장한다 */
 	private Long company;
@@ -795,6 +802,222 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 결제일이_되면_저장된_카드로_정기결제하고_이용기간을_늘린다() throws Exception {
+		LocalDate today = LocalDate.now();
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, today);
+
+		runRenewal();
+
+		Subscription renewed = findSubscription(subscriptionId);
+		assertThat(renewed.getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(renewed.getCurrentPeriodStart()).isEqualTo(today);
+		assertThat(renewed.getCurrentPeriodEnd()).isEqualTo(BillingCycle.MONTHLY.periodEnd(today));
+		assertThat(renewed.getNextBillingDate()).isEqualTo(renewed.getCurrentPeriodEnd().plusDays(1));
+		List<Payment> orders = renewalOrders(subscriptionId);
+		assertThat(orders).hasSize(1);
+		Payment order = orders.get(0);
+		assertThat(order.getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(order.getAmount()).isEqualTo(29000L);
+		assertThat(order.getPeriodStart()).isEqualTo(today);
+		assertThat(order.getPeriodEnd()).isEqualTo(renewed.getCurrentPeriodEnd());
+		assertThat(order.getMethodSummary()).isEqualTo("현대카드 · 123*");
+		assertThat(order.getPaidAt()).isNotNull();
+		verify(tossPaymentsClient).approveBilling(eq(BILLING_KEY), anyString(), eq(29000L), eq(order.getOrderNo()),
+			eq("PackHub Basic 월간 이용권"), isNull());
+
+		runRenewal(); // 같은 날 다시 돌아도 다시 결제하지 않는다
+		verifyApprovals(2); // 첫 결제 + 정기결제
+	}
+
+	@Test
+	void 플랜_변경_예약이_있으면_정기결제_때_새_플랜_가격으로_결제하고_플랜을_바꾼다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		changePlan(company, BOOST).andExpect(status().isOk());
+		dueOn(subscriptionId, LocalDate.now());
+
+		runRenewal();
+
+		Subscription renewed = findSubscription(subscriptionId);
+		assertThat(renewed.getPlanId()).isEqualTo(BOOST);
+		assertThat(renewed.getPendingPlanId()).isNull();
+		Payment order = renewalOrders(subscriptionId).get(0);
+		assertThat(order.getAmount()).isEqualTo(79000L);
+		assertThat(order.getPlanNameSnapshot()).isEqualTo("PackHub Boost");
+		assertThat(order.getStatus()).isEqualTo(PaymentStatus.PAID);
+	}
+
+	@Test
+	void 정기결제가_거절되면_요금_미납으로_계속_이용하고_다음_날_다시_시도한다() throws Exception {
+		LocalDate today = LocalDate.now();
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, today.minusDays(1));
+		rejectApproval();
+
+		runRenewal();
+
+		Payment failed = renewalOrders(subscriptionId).get(0);
+		assertThat(failed.getStatus()).isEqualTo(PaymentStatus.FAILED);
+		assertThat(failed.getFailureReason()).isEqualTo("한도초과 혹은 잔액부족으로 결제에 실패했습니다.");
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.PAYMENT_FAILED);
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isTrue(); // 재시도 기간에도 이용한다
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());      // 다음 시도에 쓸 카드
+		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
+			.andExpect(jsonPath("$.data.status").value("PAYMENT_FAILED"));
+
+		runRenewal(); // 같은 날에는 다시 시도하지 않는다
+		verifyApprovals(2);
+
+		orderedAt(failed.getOrderNo(), today.minusDays(1).atTime(10, 0)); // 하루가 지났다
+		willAnswer(invocation -> donePayment(invocation.getArgument(3), invocation.getArgument(2)))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+		runRenewal();
+
+		Subscription renewed = findSubscription(subscriptionId);
+		assertThat(renewed.getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(renewed.getCurrentPeriodStart()).isEqualTo(today.minusDays(1)); // 이용기간은 원래 결제일부터
+		assertThat(renewalOrders(subscriptionId)).extracting(Payment::getStatus)
+			.containsExactly(PaymentStatus.FAILED, PaymentStatus.PAID);
+	}
+
+	@Test
+	void 정기결제가_네_번_모두_실패하면_만료하고_카드를_지운다() throws Exception {
+		LocalDate due = LocalDate.now().minusDays(3);
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, due);
+		rejectApproval();
+
+		for (int day = 0; day < 4; day++) {
+			runRenewal();
+			Payment latest = renewalOrders(subscriptionId).get(day);
+			orderedAt(latest.getOrderNo(), due.plusDays(day).atTime(10, 0)); // 하루 간격으로 시도한 것처럼
+			if (day < 3) {
+				assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.PAYMENT_FAILED);
+			}
+		}
+
+		Subscription expired = findSubscription(subscriptionId);
+		assertThat(expired.getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		assertThat(expired.isAutoRenew()).isFalse();
+		assertThat(expired.getNextBillingDate()).isNull();
+		assertThat(renewalOrders(subscriptionId)).hasSize(4)
+			.allMatch(payment -> payment.getStatus() == PaymentStatus.FAILED);
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isFalse();
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(paymentMethodRepository.findAll()).allMatch(PaymentMethod::isDeleted);
+
+		runRenewal(); // 만료한 뒤에는 더 시도하지 않는다
+		verifyApprovals(1 + 4);
+	}
+
+	@Test
+	void 정기결제_결과를_모르면_확인_필요로_남기고_결제_확인에서_이용기간을_늘린다() throws Exception {
+		LocalDate today = LocalDate.now();
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, today);
+		willThrow(TossPaymentsException.unknown("FAILED_INTERNAL_SYSTEM_PROCESSING", "잠시 후 다시 시도해주세요.", 500))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+
+		runRenewal();
+
+		Payment unconfirmed = renewalOrders(subscriptionId).get(0);
+		assertThat(unconfirmed.getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isTrue();
+
+		given(tossPaymentsClient.findPaymentByOrderId(unconfirmed.getOrderNo()))
+			.willReturn(Optional.of(donePayment(unconfirmed.getOrderNo(), 29000L)));
+		subscriptionService.reconcile(unconfirmed.getOrderNo());
+
+		assertThat(subscriptionRepository.count()).isEqualTo(1); // 새 이용권을 만들지 않고 기존 이용권을 늘린다
+		Subscription renewed = findSubscription(subscriptionId);
+		assertThat(renewed.getCurrentPeriodStart()).isEqualTo(today);
+		assertThat(renewed.getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(findPayment(unconfirmed.getOrderNo()).getStatus()).isEqualTo(PaymentStatus.PAID);
+	}
+
+	@Test
+	void 확인_필요였던_정기결제가_결제_안_됨으로_확인되면_카드를_남기고_재시도한다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, LocalDate.now());
+		willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		runRenewal();
+		String orderNo = renewalOrders(subscriptionId).get(0).getOrderNo();
+
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo))
+			.willReturn(Optional.of(tossPayment(orderNo, "ABORTED", 29000L)));
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.PAYMENT_FAILED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(paymentMethodRepository.findAll()).noneMatch(PaymentMethod::isDeleted);
+	}
+
+	@Test
+	void 정기결제_도중_오류가_나도_주문이_확인_필요로_남아_이중_결제하지_않는다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, LocalDate.now());
+		willThrow(new IllegalStateException("결제 도중 서버 오류"))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+
+		runRenewal(); // 스케줄러는 오류를 로그로 남기고 넘어간다
+
+		Payment order = renewalOrders(subscriptionId).get(0);
+		assertThat(order.getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED); // 결제 전에 커밋해 둔 주문
+		orderedAt(order.getOrderNo(), LocalDateTime.now().minusDays(1));     // 다음 날이 되어도
+		runRenewal();
+		verifyApprovals(2); // 확인 필요 주문이 있으면 새로 결제하지 않는다
+		assertThat(renewalOrders(subscriptionId)).hasSize(1);
+	}
+
+	@Test
+	void 해지_예약한_이용권은_종료일_다음_날_만료하고_카드를_지운다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		cancellation(company, true).andExpect(status().isOk());
+		jdbcTemplate.update("UPDATE Subscription SET currentPeriodEnd = ? WHERE subscriptionId = ?",
+			LocalDate.now(), subscriptionId);
+
+		runRenewal(); // 종료일 당일에는 그대로
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.CANCEL_SCHEDULED);
+
+		jdbcTemplate.update("UPDATE Subscription SET currentPeriodEnd = ? WHERE subscriptionId = ?",
+			LocalDate.now().minusDays(1), subscriptionId);
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isFalse(); // 스케줄러 전에도 이용은 끝났다
+		runRenewal();
+
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		verifyApprovals(1); // 결제하지 않는다
+	}
+
+	@Test
+	void 결제일_전이면_결제하지_않고_결제일_당일에는_결제_전에도_이용_중이다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, LocalDate.now().plusDays(1));
+		runRenewal();
+		verifyApprovals(1);
+
+		dueOn(subscriptionId, LocalDate.now()); // 종료일이 어제지만 아직 결제 전
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isTrue();
+	}
+
+	@Test
+	void 카드가_없는_이용권은_결제일에_결제하지_않고_만료한다() throws Exception {
+		Long subscriptionId = subscriptionRepository.save(
+			Subscription.startPaid(company, BASIC, BillingCycle.MONTHLY, LocalDate.now(), null)).getSubscriptionId();
+		dueOn(subscriptionId, LocalDate.now());
+
+		runRenewal();
+
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		verifyApprovals(0);
+	}
+
+	@Test
 	void 플랜을_바꾸면_다음_결제일부터_새_플랜으로_예약된다() throws Exception {
 		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
 
@@ -1210,8 +1433,54 @@ class SubscriptionApiTest {
 	}
 
 	private void saveExpiredSubscription(Long memberId) {
-		subscriptionRepository.save(
-			Subscription.startPaid(memberId, BASIC, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2), null));
+		Subscription ended = Subscription.startPaid(memberId, BASIC, BillingCycle.MONTHLY,
+			LocalDate.now().minusMonths(2), null);
+		ended.expire(); // 이용기간이 끝나면 스케줄러가 만료한다
+		subscriptionRepository.save(ended);
+	}
+
+	/** 기업회원(company)이 첫 결제를 마친 이용권 ID */
+	private Long paidSubscription() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		return subscriptionRepository.findAll().get(0).getSubscriptionId();
+	}
+
+	/** 결제일(nextBillingDate)을 due로 옮긴다. 이용기간은 결제일 전날 끝나고, 첫 결제는 이용기간 시작일에 한 것으로 맞춘다 */
+	private void dueOn(Long subscriptionId, LocalDate due) {
+		LocalDate start = due.minusMonths(1);
+		jdbcTemplate.update("""
+			UPDATE Subscription SET currentPeriodStart = ?, currentPeriodEnd = ?, nextBillingDate = ?
+			WHERE subscriptionId = ?""", start, due.minusDays(1), due, subscriptionId);
+		jdbcTemplate.update("UPDATE Payment SET createdAt = ? WHERE subscriptionId = ?", start.atTime(10, 0),
+			subscriptionId);
+	}
+
+	/** 정기결제 스케줄러를 한 번 돌린다 (테스트에서는 저절로 돌지 않게 빈 껍데기로 바꿔 두었다) */
+	private void runRenewal() {
+		new SubscriptionRenewalScheduler(subscriptionService).run();
+	}
+
+	/** 이 이용권의 정기결제 주문 (첫 결제 주문은 뺀다) */
+	private List<Payment> renewalOrders(Long subscriptionId) {
+		return paymentRepository.findAll().stream()
+			.filter(payment -> subscriptionId.equals(payment.getSubscriptionId()))
+			.sorted(Comparator.comparing(Payment::getPaymentId))
+			.skip(1)
+			.toList();
+	}
+
+	private Subscription findSubscription(Long subscriptionId) {
+		return subscriptionRepository.findById(subscriptionId).orElseThrow();
+	}
+
+	private void rejectApproval() {
+		willThrow(TossPaymentsException.rejected("REJECT_CARD_PAYMENT", "한도초과 혹은 잔액부족으로 결제에 실패했습니다.", 403))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+	}
+
+	private void verifyApprovals(int count) {
+		verify(tossPaymentsClient, times(count)).approveBilling(anyString(), anyString(), anyLong(), anyString(),
+			anyString(), any());
 	}
 
 	/** 기업회원은 사업자 인증을 마친 상태로 만든다 (업체 등록·결제의 조건) */
