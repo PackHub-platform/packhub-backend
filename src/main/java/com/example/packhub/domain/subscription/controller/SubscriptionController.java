@@ -12,7 +12,9 @@ import com.example.packhub.domain.subscription.service.PaymentHistoryService;
 import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.common.ApiResponse;
 import com.example.packhub.global.security.CurrentMember;
+import com.example.packhub.global.toss.TossPaymentsClient;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -22,6 +24,7 @@ import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -54,8 +57,11 @@ public class SubscriptionController {
 			+ "결과를 확인하고 있는 결제가 있으면 409 PAYMENT_RESULT_PENDING.")
 	@PostMapping("/confirm")
 	public ApiResponse<ConfirmResponse> confirm(@CurrentMember Long memberId,
-		@Valid @RequestBody ConfirmRequest request) {
-		return ApiResponse.ok(subscriptionService.confirm(memberId, request));
+		@Valid @RequestBody ConfirmRequest request,
+		@Parameter(description = "로컬·개발 서버에서 토스 에러를 재현할 에러 코드 (예: REJECT_CARD_PAYMENT). "
+			+ "토스 결제 승인 호출에 그대로 붙인다. 운영 서버에서는 무시한다.")
+		@RequestHeader(value = TossPaymentsClient.TEST_CODE, required = false) String testCode) {
+		return ApiResponse.ok(subscriptionService.confirm(memberId, request, testCode));
 	}
 
 	@Operation(summary = "현재 이용권 조회 (11-5)", description = "이용 중인 이용권이 없으면 data가 없다.")

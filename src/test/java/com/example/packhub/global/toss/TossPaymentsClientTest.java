@@ -77,6 +77,7 @@ class TossPaymentsClientTest {
 		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1"))
 			.andExpect(method(HttpMethod.POST))
 			.andExpect(header("Idempotency-Key", "PH-20261208-000001"))
+			.andExpect(headerDoesNotExist("TossPayments-Test-Code"))
 			.andExpect(content().json("""
 				{"customerKey":"customer-key-0123456789","amount":29000,"orderId":"PH-20261208-000001",
 				 "orderName":"PackHub Basic 월간 이용권"}
@@ -89,13 +90,27 @@ class TossPaymentsClientTest {
 				""", MediaType.APPLICATION_JSON));
 
 		TossPayment payment = client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권");
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null);
 
 		assertThat(payment.isDone()).isTrue();
 		assertThat(payment.paymentKey()).isEqualTo("pay_1");
 		assertThat(payment.totalAmount()).isEqualTo(29000L);
 		assertThat(payment.approvedAt()).isNotNull();
 		assertThat(payment.receiptUrl()).isEqualTo("https://dashboard.tosspayments.com/receipt");
+		server.verify();
+	}
+
+	@Test
+	void 테스트_코드를_주면_토스_에러_재현_헤더를_붙인다() {
+		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1"))
+			.andExpect(header("TossPayments-Test-Code", "REJECT_CARD_PAYMENT"))
+			.andRespond(withStatus(HttpStatus.FORBIDDEN).contentType(MediaType.APPLICATION_JSON).body("""
+				{"code":"REJECT_CARD_PAYMENT","message":"한도초과 혹은 잔액부족으로 결제에 실패했습니다."}
+				"""));
+
+		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", "REJECT_CARD_PAYMENT"))
+			.isInstanceOf(TossPaymentsException.class);
 		server.verify();
 	}
 
@@ -107,7 +122,7 @@ class TossPaymentsClientTest {
 				"""));
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
 				assertThat(e.getCode()).isEqualTo("REJECT_CARD_PAYMENT");
 				assertThat(e.getMessage()).isEqualTo("한도초과 혹은 잔액부족으로 결제에 실패했습니다.");
@@ -120,7 +135,7 @@ class TossPaymentsClientTest {
 		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1")).andRespond(withServerError());
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> assertThat(e.isResultUnknown()).isTrue());
 	}
 
@@ -132,7 +147,7 @@ class TossPaymentsClientTest {
 				"""));
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> assertThat(e.isResultUnknown()).isTrue());
 	}
 
@@ -155,7 +170,7 @@ class TossPaymentsClientTest {
 		});
 
 		assertThatThrownBy(() -> client.approveBilling(BILLING_KEY, "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
 				assertThat(e.isResultUnknown()).isTrue();
 				assertThat(e.getCause()).isInstanceOf(SocketTimeoutException.class);

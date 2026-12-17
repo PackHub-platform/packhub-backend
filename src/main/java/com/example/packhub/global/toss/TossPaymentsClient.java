@@ -25,6 +25,7 @@ import org.springframework.web.client.RestClientResponseException;
 public class TossPaymentsClient {
 
 	private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+	public static final String TEST_CODE = "TossPayments-Test-Code";
 	/** 첫 요청이 아직 처리 중일 때 같은 멱등키로 다시 보내면 돌아온다. 결과를 아직 모르는 상태다 */
 	private static final String IDEMPOTENT_REQUEST_PROCESSING = "IDEMPOTENT_REQUEST_PROCESSING";
 
@@ -42,12 +43,19 @@ public class TossPaymentsClient {
 	/**
 	 * 빌링키로 결제를 승인한다. POST /v1/billing/{billingKey}
 	 * 같은 주문이 두 번 결제되지 않도록 주문번호를 멱등키로 쓴다. 같은 주문을 다시 보내면 토스가 첫 결과를 돌려준다.
+	 *
+	 * @param testCode 토스 에러를 재현할 에러 코드 (TossPayments-Test-Code 헤더). 없으면 null. 테스트 키에서만 동작하고 라이브 키에서는 토스가 무시한다
 	 */
 	public TossPayment approveBilling(String billingKey, String customerKey, long amount, String orderId,
-		String orderName) {
+		String orderName, String testCode) {
 		return call(() -> tossRestClient.post()
 			.uri("/v1/billing/{billingKey}", billingKey)
 			.header(IDEMPOTENCY_KEY, orderId)
+			.headers(headers -> {
+				if (testCode != null) {
+					headers.set(TEST_CODE, testCode);
+				}
+			})
 			.body(new ApproveBillingRequest(customerKey, amount, orderId, orderName))
 			.retrieve()
 			.body(TossPayment.class));

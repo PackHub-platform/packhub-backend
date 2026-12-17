@@ -40,6 +40,7 @@ import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
@@ -87,6 +88,10 @@ public class SubscriptionService {
 	private final TossPaymentsClient tossPaymentsClient;
 	private final BillingKeyEncryptor billingKeyEncryptor;
 
+	/** 로컬·개발 서버에서만 true. 결제 승인 요청의 TossPayments-Test-Code(토스 에러 재현)를 토스로 넘긴다 */
+	@Value("${packhub.toss.test-code-enabled:false}")
+	private boolean testCodeEnabled;
+
 	public List<PlanResponse> getPlans() {
 		return planRepository.findByIsActiveTrueOrderByPlanIdAsc().stream()
 			.map(PlanResponse::from)
@@ -128,10 +133,12 @@ public class SubscriptionService {
 	 * 토스에서 실패하면 주문을 FAILED로 남기고(롤백하지 않음) 400 PAYMENT_FAILED를 준다.
 	 * 승인 결과를 모르면 주문을 UNCONFIRMED로, 카드(빌링키)도 그대로 남기고 503 PAYMENT_RESULT_UNKNOWN을 준다.
 	 * 실제로 결제됐을 수 있기 때문이다. 스케줄러가 다시 조회해 확정한다 (reconcile).
+	 *
+	 * @param testCode 프론트가 보낸 TossPayments-Test-Code. 설정(packhub.toss.test-code-enabled)이 켜진 서버에서만 결제 승인에 붙인다
 	 */
 	@Transactional(noRollbackFor = {PaymentFailedException.class, PaymentResultUnknownException.class},
 		isolation = Isolation.READ_COMMITTED)
-	public ConfirmResponse confirm(Long memberId, ConfirmRequest request) {
+	public ConfirmResponse confirm(Long memberId, ConfirmRequest request, String testCode) {
 		companyMemberValidator.validate(memberId);
 		businessVerificationService.validateApproved(memberId);
 		memberRepository.findForUpdateByMemberId(memberId);
@@ -150,7 +157,8 @@ public class SubscriptionService {
 		TossBilling billing = issueBillingKey(order, request.authKey(), customerKey);
 		PaymentMethod method = paymentMethodRepository.save(registerCard(memberId, billing));
 		order.attachPaymentMethod(method);
-		TossPayment approved = approve(order, method, billing.billingKey(), customerKey);
+		TossPayment approved = approve(order, method, billing.billingKey(), customerKey,
+			testCodeEnabled ? testCode : null);
 		completeOrder(order, method, approved);
 		return ConfirmResponse.from(order);
 	}
@@ -250,10 +258,11 @@ public class SubscriptionService {
 	 * 토스가 거절하면 실패로 끝내고, 이번에 받은 빌링키는 쓸 일이 없으므로 지운다.
 	 * 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해 확정하고, 그래도 모르면 UNCONFIRMED로 남긴다.
 	 */
-	private TossPayment approve(Payment order, PaymentMethod method, String billingKey, String customerKey) {
+	private TossPayment approve(Payment order, PaymentMethod method, String billingKey, String customerKey,
+		String testCode) {
 		try {
 			return tossPaymentsClient.approveBilling(billingKey, customerKey, order.getAmount(), order.getOrderNo(),
-				orderName(order));
+				orderName(order), testCode);
 		} catch (TossPaymentsException e) {
 			if (!e.isResultUnknown()) {
 				discardCard(method, billingKey);
