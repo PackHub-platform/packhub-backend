@@ -5,6 +5,8 @@ import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import jakarta.persistence.LockModeType;
 import java.util.List;
 import java.util.Optional;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
@@ -23,6 +25,14 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
 	@Query("select p.memberId from Payment p where p.orderNo = :orderNo")
 	Optional<Long> findMemberIdByOrderNo(@Param("orderNo") String orderNo);
+
+	/** 결제 내역 (11-9). 결제 대기(PENDING) 주문은 빼고 최근 순 */
+	Page<Payment> findByMemberIdAndStatusNotOrderByPaymentIdDesc(Long memberId, PaymentStatus status,
+		Pageable pageable);
+
+	Optional<Payment> findByOrderNoAndMemberId(String orderNo, Long memberId);
+
+	boolean existsByOrderNoAndMemberIdAndStatus(String orderNo, Long memberId, PaymentStatus status);
 
 	boolean existsByMemberIdAndStatus(Long memberId, PaymentStatus status);
 

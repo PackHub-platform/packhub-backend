@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -528,6 +529,98 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 결제_내역은_결제_대기를_빼고_최근_순으로_페이지를_나눠_준다() throws Exception {
+		String failed = failedOrder();
+		orderNo(order(company, BASIC, "MONTHLY", true)); // 결제 대기는 빠진다
+		String paid = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, paid).andExpect(status().isOk());
+		confirm(otherCompany, orderNo(order(otherCompany, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+
+		payments(company, "?page=1&size=1")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.content.length()").value(1))
+			.andExpect(jsonPath("$.data.content[0].orderNo").value(paid))
+			.andExpect(jsonPath("$.data.page").value(1))
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.totalPages").value(2));
+		payments(company, "?page=2&size=1")
+			.andExpect(jsonPath("$.data.content[0].orderNo").value(failed))
+			.andExpect(jsonPath("$.data.content[0].status").value("FAILED"));
+	}
+
+	@Test
+	void 결제_상세는_결제수단_이용기간_영수증을_준다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isOk());
+		Payment paid = findPayment(orderNo);
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.orderNo").value(orderNo))
+			.andExpect(jsonPath("$.data.planName").value("PackHub Basic"))
+			.andExpect(jsonPath("$.data.billingCycle").value("MONTHLY"))
+			.andExpect(jsonPath("$.data.amount").value(29000))
+			.andExpect(jsonPath("$.data.status").value("PAID"))
+			.andExpect(jsonPath("$.data.methodSummary").value("현대카드 · 123*"))
+			.andExpect(jsonPath("$.data.orderedAt").isNotEmpty())
+			.andExpect(jsonPath("$.data.paidAt").isNotEmpty())
+			.andExpect(jsonPath("$.data.periodStart").value(paid.getPeriodStart().toString()))
+			.andExpect(jsonPath("$.data.periodEnd").value(paid.getPeriodEnd().toString()))
+			.andExpect(jsonPath("$.data.receiptUrl").value(RECEIPT_URL))
+			.andExpect(jsonPath("$.data.failureReason").isEmpty());
+	}
+
+	@Test
+	void 결제_상세는_실패_사유와_결제_대기_주문도_준다() throws Exception {
+		String failed = failedOrder();
+		String pending = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		payment(company, failed)
+			.andExpect(jsonPath("$.data.status").value("FAILED"))
+			.andExpect(jsonPath("$.data.failureReason").value("한도초과 혹은 잔액부족으로 결제에 실패했습니다."))
+			.andExpect(jsonPath("$.data.paidAt").isEmpty())
+			.andExpect(jsonPath("$.data.receiptUrl").isEmpty());
+		payment(company, pending).andExpect(jsonPath("$.data.status").value("PENDING"));
+	}
+
+	@Test
+	void 다른_회원의_결제와_없는_주문의_상세는_404() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		payment(otherCompany, orderNo)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("ORDER_NOT_FOUND"));
+		payment(company, "PH-20990101-000001").andExpect(status().isNotFound());
+	}
+
+	@Test
+	void 확인_필요_주문의_상세를_조회하면_토스에_다시_확인해_최신_상태를_준다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("PAID"))
+			.andExpect(jsonPath("$.data.receiptUrl").value(RECEIPT_URL));
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+
+		// 다시 조회해도 이용권이 또 생기지 않는다
+		payment(company, orderNo).andExpect(jsonPath("$.data.status").value("PAID"));
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+	}
+
+	@Test
+	void 확인_필요_주문을_다시_확인하지_못하면_상세는_확인_필요_그대로다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("UNCONFIRMED"));
+	}
+
+	@Test
 	void authKey가_없으면_결제_승인이_400() throws Exception {
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
@@ -680,6 +773,29 @@ class SubscriptionApiTest {
 		} catch (Exception e) {
 			throw new IllegalStateException(e);
 		}
+	}
+
+	/** 토스가 승인을 거절해 실패(FAILED)한 주문을 만든다. 이후 승인은 다시 성공하게 되돌린다 */
+	private String failedOrder() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_PAYMENT", "한도초과 혹은 잔액부족으로 결제에 실패했습니다.",
+				403));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isBadRequest());
+		// 예외를 던지게 해 둔 메서드라 given(mock.메서드()) 형태로는 다시 설정할 수 없다
+		willAnswer(invocation -> donePayment(invocation.getArgument(3), invocation.getArgument(2)))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString());
+		return orderNo;
+	}
+
+	private ResultActions payments(long memberId, String query) throws Exception {
+		return mockMvc.perform(get("/api/v1/subscriptions/payments" + query)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	private ResultActions payment(long memberId, String orderNo) throws Exception {
+		return mockMvc.perform(get("/api/v1/subscriptions/payments/" + orderNo)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
 	}
 
 	/** 승인 결과를 모르고 조회해도 결제가 없어 확인 필요(UNCONFIRMED)로 남은 주문을 만든다 */
