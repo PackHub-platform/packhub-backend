@@ -1,0 +1,129 @@
+package com.example.packhub.domain.chat.service;
+
+import com.example.packhub.domain.chat.dto.ChatFileResponse;
+import com.example.packhub.domain.chat.dto.ChatMessageListResponse;
+import com.example.packhub.domain.chat.dto.ChatMessageResponse;
+import com.example.packhub.domain.chat.dto.ChatMessageSendRequest;
+import com.example.packhub.domain.chat.entity.ChatMessage;
+import com.example.packhub.domain.chat.entity.ChatParticipant;
+import com.example.packhub.domain.chat.entity.ChatRoom;
+import com.example.packhub.domain.chat.repository.ChatMessageRepository;
+import com.example.packhub.domain.chat.repository.ChatRoomRepository;
+import com.example.packhub.domain.file.entity.File;
+import com.example.packhub.domain.file.entity.FilePurpose;
+import com.example.packhub.domain.file.service.FileService;
+import com.example.packhub.domain.file.service.FileUsageValidator;
+import com.example.packhub.global.error.BusinessException;
+import com.example.packhub.global.error.ErrorCode;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
+import java.util.stream.Collectors;
+import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * 메시지 보내기·받기 (12-4). 지금은 폴링 방식이다.
+ * 프론트가 마지막으로 받은 메시지 번호를 after로 주기적으로 보내면 그 뒤 메시지만 돌려준다.
+ * 나중에 웹소켓으로 바꿔도 보내기 API와 메시지 모양(ChatMessageResponse)은 그대로 둔다.
+ */
+@Service
+@RequiredArgsConstructor
+@Transactional
+public class ChatMessageService {
+
+	private final ChatRoomService chatRoomService;
+	private final ChatRoomRepository chatRoomRepository;
+	private final ChatMessageRepository chatMessageRepository;
+	private final FileService fileService;
+	private final FileUsageValidator fileUsageValidator;
+
+	/**
+	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT).
+	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내면 내 읽음 위치도 이 메시지까지 옮긴다.
+	 */
+	public ChatMessageResponse send(Long memberId, Long chatRoomId, ChatMessageSendRequest request) {
+		ChatParticipant me = chatRoomService.getParticipant(chatRoomId, memberId);
+		String content = request.trimmedContent();
+		if ((content == null) == (request.fileId() == null)) {
+			throw new BusinessException(ErrorCode.INVALID_INPUT);
+		}
+
+		ChatMessage message;
+		File file = null;
+		String preview;
+		if (content != null) {
+			message = ChatMessage.text(chatRoomId, memberId, content);
+			preview = content;
+		} else {
+			fileUsageValidator.validate(memberId, FilePurpose.CHAT_FILE, List.of(request.fileId()));
+			file = fileService.findFiles(List.of(request.fileId())).get(0);
+			message = ChatMessage.file(chatRoomId, memberId, file.getFileId());
+			preview = "파일: " + file.getOriginalName();
+		}
+		ChatMessage saved = chatMessageRepository.save(message);
+		ChatRoom room = chatRoomRepository.findById(chatRoomId)
+			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		room.recordMessage(saved.getCreatedAt(), preview);
+		me.readUpTo(saved.getChatMessageId());
+		return ChatMessageResponse.of(saved, memberId, file == null ? null
+			: ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey())));
+	}
+
+	/**
+	 * 메시지 목록. 항상 오래된 것부터 준다.
+	 * <ul>
+	 *   <li>after만: 그 번호 뒤에 온 새 메시지 (폴링)</li>
+	 *   <li>before만: 그 번호 앞의 지난 메시지 (위로 스크롤)</li>
+	 *   <li>둘 다 없음: 가장 최근 메시지 (방에 처음 들어왔을 때)</li>
+	 * </ul>
+	 * 받은 메시지 중 가장 뒤 번호까지 내가 읽은 것으로 바꾼다. after·before를 같이 보내면 400 INVALID_INPUT.
+	 */
+	public ChatMessageListResponse getMessages(Long memberId, Long chatRoomId, Long after, Long before, int size) {
+		ChatParticipant me = chatRoomService.getParticipant(chatRoomId, memberId);
+		if (after != null && before != null) {
+			throw new BusinessException(ErrorCode.INVALID_INPUT);
+		}
+		PageRequest limit = PageRequest.of(0, size);
+		List<ChatMessage> messages;
+		if (after != null) {
+			messages = chatMessageRepository
+				.findByChatRoomIdAndChatMessageIdGreaterThanOrderByChatMessageIdAsc(chatRoomId, after, limit);
+		} else {
+			messages = new ArrayList<>(before != null
+				? chatMessageRepository.findByChatRoomIdAndChatMessageIdLessThanOrderByChatMessageIdDesc(chatRoomId,
+					before, limit)
+				: chatMessageRepository.findByChatRoomIdOrderByChatMessageIdDesc(chatRoomId, limit));
+			Collections.reverse(messages);
+		}
+		if (!messages.isEmpty()) {
+			me.readUpTo(messages.get(messages.size() - 1).getChatMessageId());
+		}
+
+		Map<Long, ChatFileResponse> files = findFiles(messages);
+		List<ChatMessageResponse> responses = messages.stream()
+			.map(message -> ChatMessageResponse.of(message, memberId,
+				message.getFileId() == null ? null : files.get(message.getFileId())))
+			.toList();
+		return new ChatMessageListResponse(responses, messages.size() == size,
+			chatRoomService.opponentLastReadMessageId(chatRoomId, memberId));
+	}
+
+	/** 파일 메시지들의 파일 정보와 조회 주소를 한 번에 가져온다 */
+	private Map<Long, ChatFileResponse> findFiles(List<ChatMessage> messages) {
+		List<Long> fileIds = messages.stream().map(ChatMessage::getFileId).filter(Objects::nonNull).distinct()
+			.toList();
+		if (fileIds.isEmpty()) {
+			return Map.of();
+		}
+		return fileService.findFiles(fileIds).stream()
+			.collect(Collectors.toMap(File::getFileId,
+				file -> ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey())),
+				(a, b) -> a));
+	}
+}
