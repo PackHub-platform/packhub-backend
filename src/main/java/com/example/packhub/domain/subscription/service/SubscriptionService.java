@@ -40,6 +40,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -111,13 +112,17 @@ public class SubscriptionService {
 
 	/**
 	 * 결제 승인: 빌링키 발급 → 첫 결제 승인 → 카드·이용권 저장.
-	 * 같은 주문이 동시에 두 번 승인되지 않도록 주문 행을 잠근 채로 토스를 호출한다 (최대 60초쯤).
+	 * 같은 회원의 승인은 한 번에 하나씩 처리한다. 회원 행을 잠근 채로 토스를 호출하므로, 다른 주문을 동시에 승인해도
+	 * 뒤의 요청은 앞의 승인이 끝난 뒤 "이용 중 아님" 검사에서 걸린다 (이중 결제 방지).
+	 * READ_COMMITTED인 이유: MySQL 기본(REPEATABLE READ)에서는 잠금을 기다린 뒤에도 트랜잭션 처음에 본 데이터를 계속 봐서,
+	 * 앞의 승인이 저장한 이용권이 보이지 않는다.
 	 * 토스에서 실패하면 주문을 FAILED로 남기고(롤백하지 않음) 400 PAYMENT_FAILED를 준다.
 	 */
-	@Transactional(noRollbackFor = PaymentFailedException.class)
+	@Transactional(noRollbackFor = PaymentFailedException.class, isolation = Isolation.READ_COMMITTED)
 	public ConfirmResponse confirm(Long memberId, ConfirmRequest request) {
 		companyMemberValidator.validate(memberId);
 		businessVerificationService.validateApproved(memberId);
+		memberRepository.findForUpdateByMemberId(memberId);
 		Payment order = paymentRepository.findForUpdateByOrderNo(request.orderNo())
 			.filter(payment -> payment.getMemberId().equals(memberId))
 			.orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
