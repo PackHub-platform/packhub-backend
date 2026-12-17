@@ -70,6 +70,8 @@ public class SubscriptionService {
 		SubscriptionStatus.CANCEL_SCHEDULED);
 	private static final DateTimeFormatter ORDER_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
 	private static final int MAX_ORDER_NO_ATTEMPTS = 3;
+	/** 결제 요청 후 이 시간 안에 승인해야 한다. 카드 등록·본인인증에 충분하고, 그사이 플랜 가격이 바뀔 가능성은 작다 */
+	private static final Duration ORDER_VALID_FOR = Duration.ofMinutes(30);
 	private static final String NOT_APPROVED_MESSAGE = "결제가 승인되지 않았습니다. 다시 결제해 주세요.";
 	/** 토스 결제 상태 중 돈이 나가지 않은 것이 확실한 상태 (승인 실패, 유효시간 만료, 취소) */
 	private static final Set<String> NOT_APPROVED_STATUSES = Set.of("ABORTED", "EXPIRED", "CANCELED");
@@ -147,6 +149,10 @@ public class SubscriptionService {
 			.orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
 		if (!order.isPending()) {
 			throw new BusinessException(ErrorCode.ORDER_ALREADY_PROCESSED);
+		}
+		// 오래된 주문은 승인하지 않는다. 상태는 PENDING 그대로 둔다 (결제 내역에 보이지 않게)
+		if (order.getCreatedAt().isBefore(LocalDateTime.now().minus(ORDER_VALID_FOR))) {
+			throw new BusinessException(ErrorCode.ORDER_EXPIRED);
 		}
 		validateNoSubscriptionInUse(memberId);
 		validateNoUnconfirmedPayment(memberId);

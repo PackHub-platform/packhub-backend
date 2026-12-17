@@ -658,6 +658,23 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 결제_요청_후_30분이_지난_주문은_승인하지_않는다() throws Exception {
+		String expired = orderNo(order(company, BASIC, "MONTHLY", true));
+		orderedAt(expired, LocalDateTime.now().minusMinutes(31));
+
+		confirm(company, expired)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("ORDER_EXPIRED"));
+
+		assertThat(findPayment(expired).getStatus()).isEqualTo(PaymentStatus.PENDING); // 결제 내역에 보이지 않게 그대로 둔다
+		verify(tossPaymentsClient, never()).issueBillingKey(anyString(), anyString());
+
+		String valid = orderNo(order(company, BASIC, "MONTHLY", true));
+		orderedAt(valid, LocalDateTime.now().minusMinutes(29));
+		confirm(company, valid).andExpect(status().isOk());
+	}
+
+	@Test
 	void authKey가_없으면_결제_승인이_400() throws Exception {
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
@@ -857,6 +874,11 @@ class SubscriptionApiTest {
 			.andExpect(status().isServiceUnavailable())
 			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
 		return orderNo;
+	}
+
+	/** 주문 시각(createdAt)을 옮긴다. 결제 요청 후 시간이 지난 주문을 확인할 때 쓴다 */
+	private void orderedAt(String orderNo, LocalDateTime time) {
+		jdbcTemplate.update("UPDATE Payment SET createdAt = ? WHERE orderNo = ?", time, orderNo);
 	}
 
 	/** 확인 필요가 된 시각(updatedAt)을 옮긴다. 시간이 지난 뒤의 다시 조회를 확인할 때 쓴다 */
