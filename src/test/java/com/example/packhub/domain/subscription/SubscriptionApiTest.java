@@ -83,6 +83,7 @@ import org.springframework.test.web.servlet.ResultActions;
 class SubscriptionApiTest {
 
 	private static final long BASIC = 1L;
+	private static final long BOOST = 2L;
 	private static final long PARTNER = 3L;
 	private static final String AUTH_KEY = "bln_test_auth_key";
 	private static final String BILLING_KEY = "Z_t5vOvQxrj4499PeiJcjen28-V2RyqgYTwN44Rdzk0=";
@@ -794,6 +795,77 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 플랜을_바꾸면_다음_결제일부터_새_플랜으로_예약된다() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+
+		changePlan(company, BOOST)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.plan.code").value("BASIC"))       // 지금 이용기간은 그대로
+			.andExpect(jsonPath("$.data.price").value(29000))
+			.andExpect(jsonPath("$.data.pendingPlan.code").value("BOOST"))
+			.andExpect(jsonPath("$.data.nextBillingAmount").value(79000));
+
+		Subscription subscription = subscriptionRepository.findAll().get(0);
+		assertThat(subscription.getPlanId()).isEqualTo(BASIC);
+		assertThat(subscription.getPendingPlanId()).isEqualTo(BOOST);
+		verify(tossPaymentsClient, times(1)).approveBilling(anyString(), anyString(), anyLong(), anyString(),
+			anyString(), any()); // 첫 결제만. 차액은 받지 않는다
+		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
+			.andExpect(jsonPath("$.data.pendingPlan.code").value("BOOST"));
+	}
+
+	@Test
+	void 현재_플랜을_보내면_플랜_변경_예약이_취소된다() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		changePlan(company, BOOST).andExpect(status().isOk());
+		changePlan(company, BOOST).andExpect(status().isOk())             // 여러 번 보내도 같다
+			.andExpect(jsonPath("$.data.pendingPlan.code").value("BOOST"));
+
+		changePlan(company, BASIC)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.pendingPlan").doesNotExist())
+			.andExpect(jsonPath("$.data.nextBillingAmount").value(29000));
+
+		assertThat(subscriptionRepository.findAll().get(0).getPendingPlanId()).isNull();
+	}
+
+	@Test
+	void 해지_예약하면_플랜_변경_예약이_지워지고_해지_예약_중에는_플랜을_바꿀_수_없다() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		changePlan(company, BOOST).andExpect(status().isOk());
+
+		cancellation(company, true)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.pendingPlan").doesNotExist());
+		changePlan(company, BOOST)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_CANCEL_SCHEDULED"));
+
+		cancellation(company, false)                                     // 예약 취소해도 플랜 변경은 되살리지 않는다
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.pendingPlan").doesNotExist());
+	}
+
+	@Test
+	void 바꿀_수_없는_플랜이나_이용권이_없으면_플랜_변경이_실패한다() throws Exception {
+		changePlan(company, BOOST)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+		changePlan(general, BOOST)
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("COMPANY_MEMBER_REQUIRED"));
+
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		changePlan(company, PARTNER)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("CONSULT_ONLY_PLAN"));
+		changePlan(company, 999L)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("PLAN_NOT_FOUND"));
+		assertThat(subscriptionRepository.findAll().get(0).getPendingPlanId()).isNull();
+	}
+
+	@Test
 	void 해지_예약하면_자동결제가_꺼지고_종료일까지는_계속_이용한다() throws Exception {
 		LocalDate today = LocalDate.now();
 		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
@@ -1099,6 +1171,15 @@ class SubscriptionApiTest {
 	}
 
 	/** 두 달 전에 시작한 월 결제 이용권. 종료일이 한 달쯤 전이고, 만료 처리가 없어 상태는 ACTIVE로 남아 있다 */
+	private ResultActions changePlan(long memberId, long planId) throws Exception {
+		return mockMvc.perform(put("/api/v1/subscriptions/me/plan")
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId))
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("""
+				{"planId":%d}
+				""".formatted(planId)));
+	}
+
 	/** cancel이 true면 해지 예약, false면 해지 예약 취소 */
 	private ResultActions cancellation(long memberId, boolean cancel) throws Exception {
 		String url = "/api/v1/subscriptions/me/cancellation";

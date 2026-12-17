@@ -8,6 +8,7 @@ import com.example.packhub.domain.subscription.dto.ConfirmResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse.PaymentMethodSummary;
 import com.example.packhub.domain.subscription.dto.PaymentMethodChangeRequest;
+import com.example.packhub.domain.subscription.dto.PlanChangeRequest;
 import com.example.packhub.domain.subscription.dto.OrderRequest;
 import com.example.packhub.domain.subscription.dto.OrderResponse;
 import com.example.packhub.domain.subscription.dto.PlanResponse;
@@ -256,6 +257,21 @@ public class SubscriptionService {
 		return toResponse(subscription, memberId);
 	}
 
+	/**
+	 * 플랜 변경 (11-6). 다음 결제일부터 바뀔 플랜을 예약한다. 차액은 받거나 돌려주지 않고, 결제 주기는 그대로다.
+	 * 현재 플랜을 고르면 예약을 지운다 (여러 번 보내도 결과가 같다). 해지 예약 중이면 다음 결제가 없어 바꿀 수 없다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public MySubscriptionResponse changePlan(Long memberId, PlanChangeRequest request) {
+		Subscription subscription = lockSubscriptionInUse(memberId);
+		Plan plan = getPayablePlan(request.planId());
+		if (subscription.isCancelScheduled()) {
+			throw new BusinessException(ErrorCode.SUBSCRIPTION_CANCEL_SCHEDULED);
+		}
+		subscription.changePlan(plan.getPlanId());
+		return toResponse(subscription, memberId);
+	}
+
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
 	public MySubscriptionResponse getMySubscription(Long memberId) {
 		return subscriptionRepository
@@ -277,6 +293,8 @@ public class SubscriptionService {
 		return MySubscriptionResponse.of(
 			subscription,
 			planRepository.findById(subscription.getPlanId()).orElseThrow(),
+			subscription.getPendingPlanId() == null ? null
+				: planRepository.findById(subscription.getPendingPlanId()).orElseThrow(),
 			findPaymentMethod(subscription.getPaymentMethodId()),
 			memberRepository.findCustomerKey(memberId).orElse(null),
 			paymentRepository.findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(memberId, PaymentStatus.PAID));

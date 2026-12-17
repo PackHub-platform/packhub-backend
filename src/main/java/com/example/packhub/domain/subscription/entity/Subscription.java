@@ -69,6 +69,7 @@ public class Subscription extends BaseTimeEntity {
 		this.autoRenew = false;
 		this.nextBillingDate = null;
 		this.cancelRequestedAt = LocalDateTime.now();
+		this.pendingPlanId = null; // 다음 결제가 없으니 플랜 변경 예약도 지운다
 	}
 
 	/** 해지 예약 취소: 자동결제를 다시 켠다. 다음 결제일은 이용기간이 끝난 다음 날이다 */
@@ -80,6 +81,18 @@ public class Subscription extends BaseTimeEntity {
 		this.autoRenew = true;
 		this.nextBillingDate = currentPeriodEnd.plusDays(1);
 		this.cancelRequestedAt = null;
+	}
+
+	/**
+	 * 다음 결제일부터 쓸 플랜을 예약한다 (차액 없음). 현재 플랜을 고르면 예약을 지운다.
+	 * 실제로 planId를 바꾸는 것은 다음 결제일의 정기결제다.
+	 */
+	public void changePlan(Long planId) {
+		this.pendingPlanId = planId.equals(this.planId) ? null : planId;
+	}
+
+	public boolean isCancelScheduled() {
+		return status == SubscriptionStatus.CANCEL_SCHEDULED;
 	}
 
 	/** 다음 정기결제부터 쓸 카드를 바꾼다 */

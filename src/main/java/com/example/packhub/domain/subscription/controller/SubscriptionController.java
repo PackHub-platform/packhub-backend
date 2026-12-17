@@ -5,6 +5,7 @@ import com.example.packhub.domain.subscription.dto.ConfirmResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse.PaymentMethodSummary;
 import com.example.packhub.domain.subscription.dto.PaymentMethodChangeRequest;
+import com.example.packhub.domain.subscription.dto.PlanChangeRequest;
 import com.example.packhub.domain.subscription.dto.OrderRequest;
 import com.example.packhub.domain.subscription.dto.OrderResponse;
 import com.example.packhub.domain.subscription.dto.PaymentPageResponse;
@@ -74,6 +75,18 @@ public class SubscriptionController {
 	@GetMapping("/me")
 	public ApiResponse<MySubscriptionResponse> getMySubscription(@CurrentMember Long memberId) {
 		return ApiResponse.ok(subscriptionService.getMySubscription(memberId));
+	}
+
+	@Operation(summary = "플랜 변경 (11-6)",
+		description = "기업회원만. 다음 결제일부터 바뀔 플랜을 예약한다. 지금 이용기간은 기존 플랜 그대로이고 차액은 없다. "
+			+ "결제 주기(월간·연간)는 바뀌지 않는다. 현재 플랜을 보내면 변경 예약이 취소된다. "
+			+ "응답은 현재 이용권 조회(/me)와 같고, pendingPlan(바뀔 플랜)과 nextBillingAmount(바뀔 플랜 가격)에 반영된다. "
+			+ "없는 플랜 404 PLAN_NOT_FOUND, 파트너(상담) 플랜 400 CONSULT_ONLY_PLAN, "
+			+ "이용권이 없으면 404 SUBSCRIPTION_NOT_FOUND, 해지 예약 중이면 409 SUBSCRIPTION_CANCEL_SCHEDULED.")
+	@PutMapping("/me/plan")
+	public ApiResponse<MySubscriptionResponse> changePlan(@CurrentMember Long memberId,
+		@Valid @RequestBody PlanChangeRequest request) {
+		return ApiResponse.ok(subscriptionService.changePlan(memberId, request));
 	}
 
 	@Operation(summary = "자동결제 해지 예약 (11-7)",
