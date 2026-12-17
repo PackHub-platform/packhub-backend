@@ -9,12 +9,14 @@ import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
 import static org.mockito.Mockito.never;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.hamcrest.Matchers.containsStringIgnoringCase;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -86,6 +88,9 @@ class SubscriptionApiTest {
 	private static final String PAYMENT_KEY = "tviva20261208150000test1";
 	private static final String RECEIPT_URL = "https://dashboard.tosspayments.com/receipt/test";
 	private static final TossCard HYUNDAI_CREDIT = new TossCard("61", "43301234****123*", "신용");
+	private static final String NEW_AUTH_KEY = "bln_test_new_auth_key";
+	private static final String NEW_BILLING_KEY = "new_billing_key_for_card_change";
+	private static final TossCard SHINHAN_CHECK = new TossCard("41", "94561234****456*", "체크");
 
 	@Autowired
 	private MockMvc mockMvc;
@@ -788,6 +793,119 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 결제수단을_바꾸면_다음_정기결제부터_새_카드를_쓰고_예전_카드는_지운다() throws Exception {
+		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isOk());
+		Long oldMethodId = findPayment(orderNo).getPaymentMethodId();
+		givenNewCard(customerKey);
+
+		changePaymentMethod(company, NEW_AUTH_KEY)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.cardBrand").value("신한카드"))
+			.andExpect(jsonPath("$.data.cardLast4").value("456*"));
+
+		verify(tossPaymentsClient).issueBillingKey(NEW_AUTH_KEY, customerKey);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		verify(tossPaymentsClient, times(1)).approveBilling(anyString(), anyString(), anyLong(), anyString(),
+			anyString(), any()); // 첫 결제만. 카드 변경은 결제하지 않는다
+		Subscription subscription = subscriptionRepository.findAll().get(0);
+		PaymentMethod newMethod = paymentMethodRepository.findById(subscription.getPaymentMethodId()).orElseThrow();
+		assertThat(newMethod.getPaymentMethodId()).isNotEqualTo(oldMethodId);
+		assertThat(billingKeyEncryptor.decrypt(newMethod.getPgBillingKey())).isEqualTo(NEW_BILLING_KEY);
+		assertThat(newMethod.isPrimary()).isTrue();
+		PaymentMethod oldMethod = paymentMethodRepository.findById(oldMethodId).orElseThrow();
+		assertThat(oldMethod.getDeletedAt()).isNotNull();
+		assertThat(oldMethod.isPrimary()).isFalse();
+		assertThat(findPayment(orderNo).getMethodSummary()).isEqualTo("현대카드 · 123*"); // 지난 결제 기록은 그대로
+
+		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
+			.andExpect(jsonPath("$.data.paymentMethod.cardBrand").value("신한카드"))
+			.andExpect(jsonPath("$.data.customerKey").value(customerKey));
+	}
+
+	@Test
+	void 결제수단을_동시에_두_번_바꿔도_쓰지_않는_카드가_남지_않는다() throws Exception {
+		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		// 빌링키 발급이 0.5초 걸리게 해서 두 요청이 겹치게 만든다. authKey마다 다른 빌링키를 준다
+		given(tossPaymentsClient.issueBillingKey(anyString(), eq(customerKey))).willAnswer(invocation -> {
+			Thread.sleep(500);
+			return new TossBilling(customerKey, "billing-" + invocation.getArgument(0), SHINHAN_CHECK);
+		});
+
+		CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> changeStatus(company, "auth-1"));
+		CompletableFuture<Integer> second = CompletableFuture.supplyAsync(() -> changeStatus(company, "auth-2"));
+		assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+			.containsExactly(200, 200);
+
+		List<PaymentMethod> alive = paymentMethodRepository.findAll().stream()
+			.filter(method -> method.getDeletedAt() == null)
+			.toList();
+		assertThat(alive).hasSize(1);
+		assertThat(alive.get(0).getPaymentMethodId())
+			.isEqualTo(subscriptionRepository.findAll().get(0).getPaymentMethodId());
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		verify(tossPaymentsClient, times(2)).deleteBillingKey(anyString()); // 첫 카드 + 먼저 바꾼 카드
+	}
+
+	@Test
+	void 토스가_카드_등록을_거절하면_400이고_기존_카드는_그대로다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isOk());
+		Long oldMethodId = findPayment(orderNo).getPaymentMethodId();
+		willThrow(TossPaymentsException.rejected("INVALID_CARD_EXPIRATION", "카드 유효기간을 다시 확인해주세요.", 400))
+			.given(tossPaymentsClient).issueBillingKey(eq(NEW_AUTH_KEY), anyString());
+
+		changePaymentMethod(company, NEW_AUTH_KEY)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("CARD_REGISTRATION_FAILED"))
+			.andExpect(jsonPath("$.error.message").value("카드 유효기간을 다시 확인해주세요."));
+
+		assertThat(subscriptionRepository.findAll().get(0).getPaymentMethodId()).isEqualTo(oldMethodId);
+		assertThat(paymentMethodRepository.findById(oldMethodId).orElseThrow().getDeletedAt()).isNull();
+		assertThat(paymentMethodRepository.count()).isEqualTo(1);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 예전_빌링키를_지우지_못해도_결제수단_변경은_성공한다() throws Exception {
+		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		givenNewCard(customerKey);
+		willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null))
+			.given(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+
+		changePaymentMethod(company, NEW_AUTH_KEY).andExpect(status().isOk());
+
+		PaymentMethod newMethod = paymentMethodRepository.findById(
+			subscriptionRepository.findAll().get(0).getPaymentMethodId()).orElseThrow();
+		assertThat(newMethod.getCardBrand()).isEqualTo("신한카드");
+	}
+
+	@Test
+	void 이용_중인_이용권이_없으면_결제수단_변경이_404() throws Exception {
+		saveExpiredSubscription(company);
+
+		changePaymentMethod(company, NEW_AUTH_KEY)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+		verify(tossPaymentsClient, never()).issueBillingKey(anyString(), anyString());
+	}
+
+	@Test
+	void 일반회원은_결제수단을_바꿀_수_없다() throws Exception {
+		changePaymentMethod(general, NEW_AUTH_KEY)
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("COMPANY_MEMBER_REQUIRED"));
+	}
+
+	@Test
+	void authKey가_없으면_결제수단_변경이_400() throws Exception {
+		changePaymentMethod(company, " ").andExpect(status().isBadRequest());
+	}
+
+	@Test
 	void 일반회원의_현재_이용권_조회는_data가_없다() throws Exception {
 		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(general)))
 			.andExpect(status().isOk())
@@ -902,6 +1020,29 @@ class SubscriptionApiTest {
 	}
 
 	/** 두 달 전에 시작한 월 결제 이용권. 종료일이 한 달쯤 전이고, 만료 처리가 없어 상태는 ACTIVE로 남아 있다 */
+	private ResultActions changePaymentMethod(long memberId, String authKey) throws Exception {
+		return mockMvc.perform(put("/api/v1/subscriptions/me/payment-method")
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId))
+			.contentType(MediaType.APPLICATION_JSON)
+			.content("""
+				{"authKey":"%s"}
+				""".formatted(authKey)));
+	}
+
+	private int changeStatus(long memberId, String authKey) {
+		try {
+			return changePaymentMethod(memberId, authKey).andReturn().getResponse().getStatus();
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/** 카드 변경 때 카드 등록창에서 새 카드(신한 체크)를 등록한 것처럼 토스 응답을 준다 */
+	private void givenNewCard(String customerKey) {
+		given(tossPaymentsClient.issueBillingKey(NEW_AUTH_KEY, customerKey))
+			.willReturn(new TossBilling(customerKey, NEW_BILLING_KEY, SHINHAN_CHECK));
+	}
+
 	private void saveExpiredSubscription(Long memberId) {
 		subscriptionRepository.save(
 			Subscription.startPaid(memberId, BASIC, BillingCycle.MONTHLY, LocalDate.now().minusMonths(2), null));

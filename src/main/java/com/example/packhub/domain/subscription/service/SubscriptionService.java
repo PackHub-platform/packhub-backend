@@ -6,6 +6,8 @@ import com.example.packhub.domain.member.service.CompanyMemberValidator;
 import com.example.packhub.domain.subscription.dto.ConfirmRequest;
 import com.example.packhub.domain.subscription.dto.ConfirmResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse;
+import com.example.packhub.domain.subscription.dto.MySubscriptionResponse.PaymentMethodSummary;
+import com.example.packhub.domain.subscription.dto.PaymentMethodChangeRequest;
 import com.example.packhub.domain.subscription.dto.OrderRequest;
 import com.example.packhub.domain.subscription.dto.OrderResponse;
 import com.example.packhub.domain.subscription.dto.PlanResponse;
@@ -204,6 +206,39 @@ public class SubscriptionService {
 		return paymentRepository.findOrderNosByStatus(PaymentStatus.UNCONFIRMED);
 	}
 
+	/**
+	 * 결제수단 변경 (11-8): 카드 등록창에서 받은 authKey로 새 빌링키를 발급받아, 다음 정기결제부터 새 카드로 결제한다.
+	 * 결제는 하지 않는다. 예전 카드는 소프트 삭제하고 토스의 예전 빌링키도 지운다.
+	 * 결제 승인과 같은 이유로 회원 행을 잠그고 READ_COMMITTED로 실행한다. 동시에 두 번 바꿔도 뒤의 요청이 앞의 요청이
+	 * 연결한 카드를 보고 지우므로, 쓰지 않는 카드가 남지 않는다.
+	 * 예전 빌링키는 마지막에 지운다. 지운 뒤 커밋이 실패하면 이용권이 지워진 빌링키를 가리키게 되지만, 드문 경우라 따로 막지 않는다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public PaymentMethodSummary changePaymentMethod(Long memberId, PaymentMethodChangeRequest request) {
+		companyMemberValidator.validate(memberId);
+		memberRepository.findForUpdateByMemberId(memberId);
+		Subscription subscription = subscriptionRepository
+			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
+			.orElseThrow(() -> new BusinessException(ErrorCode.SUBSCRIPTION_NOT_FOUND));
+		// 이용권이 있으면 결제할 때 만들었으므로 있다. 관리자가 준 이용권이면 없을 수 있어 새로 만든다
+		String customerKey = getOrCreateCustomerKey(memberId);
+
+		TossBilling billing;
+		try {
+			billing = tossPaymentsClient.issueBillingKey(request.authKey(), customerKey);
+		} catch (TossPaymentsException e) {
+			// 결과를 모르는 경우(타임아웃)도 실패로 본다. 결제하지 않으므로 돈은 나가지 않는다
+			throw new BusinessException(ErrorCode.CARD_REGISTRATION_FAILED, e.getMessage());
+		}
+		PaymentMethod newMethod = paymentMethodRepository.save(registerCard(memberId, billing));
+		PaymentMethod oldMethod = findPaymentMethod(subscription.getPaymentMethodId());
+		subscription.changePaymentMethod(newMethod.getPaymentMethodId());
+		if (oldMethod != null) {
+			discardCard(oldMethod, billingKeyEncryptor.decrypt(oldMethod.getPgBillingKey()));
+		}
+		return PaymentMethodSummary.from(newMethod);
+	}
+
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
 	public MySubscriptionResponse getMySubscription(Long memberId) {
 		return subscriptionRepository
@@ -212,6 +247,7 @@ public class SubscriptionService {
 				subscription,
 				planRepository.findById(subscription.getPlanId()).orElseThrow(),
 				findPaymentMethod(subscription.getPaymentMethodId()),
+				memberRepository.findCustomerKey(memberId).orElse(null),
 				paymentRepository.findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(memberId, PaymentStatus.PAID)))
 			.orElse(null);
 	}

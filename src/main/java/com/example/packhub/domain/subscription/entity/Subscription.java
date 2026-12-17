@@ -60,6 +60,11 @@ public class Subscription extends BaseTimeEntity {
 
 	private LocalDate freeUntil;
 
+	/** 다음 정기결제부터 쓸 카드를 바꾼다 */
+	public void changePaymentMethod(Long paymentMethodId) {
+		this.paymentMethodId = paymentMethodId;
+	}
+
 	/**
 	 * 유료 결제로 이용권을 시작한다. 이용기간은 시작일부터 1개월(또는 1년)이고, 다음 결제일은 끝난 다음 날이다.
 	 *

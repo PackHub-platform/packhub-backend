@@ -24,15 +24,19 @@ public record MySubscriptionResponse(
 	LocalDate nextBillingDate,
 	boolean autoRenew,
 	PaymentMethodSummary paymentMethod,
+	String customerKey,
 	List<RecentPayment> recentPayments
 ) {
 
 	/**
 	 * 결제수단은 자동결제할 카드다. 카드 없이 시작한 이용권(관리자 지급 등)이면 null이다.
 	 * 다음 결제 금액은 자동결제가 꺼져 있으면(해지 예약) null이다.
+	 *
+	 * @param customerKey 토스 구매자 ID. 결제수단을 바꿀 때 카드 등록창(requestBillingAuth)을 여는 데 쓴다.
+	 *                    결제한 적 없이 받은 이용권(관리자 지급 등)이면 null이다
 	 */
 	public static MySubscriptionResponse of(Subscription subscription, Plan plan, PaymentMethod paymentMethod,
-		List<Payment> recentPayments) {
+		String customerKey, List<Payment> recentPayments) {
 		Long price = plan.priceOf(subscription.getBillingCycle());
 		return new MySubscriptionResponse(
 			subscription.getSubscriptionId(),
@@ -46,6 +50,7 @@ public record MySubscriptionResponse(
 			subscription.getNextBillingDate(),
 			subscription.isAutoRenew(),
 			paymentMethod == null ? null : PaymentMethodSummary.from(paymentMethod),
+			customerKey,
 			recentPayments.stream().map(RecentPayment::from).toList());
 	}
 
@@ -55,7 +60,7 @@ public record MySubscriptionResponse(
 	/** 카드 표시용. cardLast4는 토스가 일부를 가려서 주므로 '123*'처럼 *가 들어갈 수 있고, expiresYm은 토스가 주지 않아 null이다 */
 	public record PaymentMethodSummary(String cardBrand, String cardLast4, String expiresYm) {
 
-		static PaymentMethodSummary from(PaymentMethod method) {
+		public static PaymentMethodSummary from(PaymentMethod method) {
 			return new PaymentMethodSummary(method.getCardBrand(), method.getCardLast4(), method.getExpiresYm());
 		}
 	}

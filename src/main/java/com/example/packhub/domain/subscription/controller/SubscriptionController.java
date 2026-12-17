@@ -3,6 +3,8 @@ package com.example.packhub.domain.subscription.controller;
 import com.example.packhub.domain.subscription.dto.ConfirmRequest;
 import com.example.packhub.domain.subscription.dto.ConfirmResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse;
+import com.example.packhub.domain.subscription.dto.MySubscriptionResponse.PaymentMethodSummary;
+import com.example.packhub.domain.subscription.dto.PaymentMethodChangeRequest;
 import com.example.packhub.domain.subscription.dto.OrderRequest;
 import com.example.packhub.domain.subscription.dto.OrderResponse;
 import com.example.packhub.domain.subscription.dto.PaymentPageResponse;
@@ -23,6 +25,7 @@ import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -65,10 +68,22 @@ public class SubscriptionController {
 		return ApiResponse.ok(subscriptionService.confirm(memberId, request, testCode));
 	}
 
-	@Operation(summary = "현재 이용권 조회 (11-5)", description = "이용 중인 이용권이 없으면 data가 없다.")
+	@Operation(summary = "현재 이용권 조회 (11-5)", description = "이용 중인 이용권이 없으면 data가 없다. "
+		+ "customerKey는 결제수단 변경(11-8) 때 토스 카드 등록창을 여는 데 쓴다.")
 	@GetMapping("/me")
 	public ApiResponse<MySubscriptionResponse> getMySubscription(@CurrentMember Long memberId) {
 		return ApiResponse.ok(subscriptionService.getMySubscription(memberId));
+	}
+
+	@Operation(summary = "결제수단 변경 (11-8)",
+		description = "기업회원만. 현재 이용권 조회(/me)의 customerKey로 토스 카드 등록창(requestBillingAuth)을 열고, "
+			+ "돌려받은 authKey를 보낸다. 결제는 하지 않고 다음 정기결제부터 새 카드로 결제한다. 예전 카드는 삭제된다. "
+			+ "이용 중인 이용권이 없으면 404 SUBSCRIPTION_NOT_FOUND, "
+			+ "토스가 카드 등록을 거절하거나 응답하지 않으면 400 CARD_REGISTRATION_FAILED(메시지는 토스 안내 문구, 기존 카드 유지).")
+	@PutMapping("/me/payment-method")
+	public ApiResponse<PaymentMethodSummary> changePaymentMethod(@CurrentMember Long memberId,
+		@Valid @RequestBody PaymentMethodChangeRequest request) {
+		return ApiResponse.ok(subscriptionService.changePaymentMethod(memberId, request));
 	}
 
 	@Operation(summary = "결제 내역 목록 (11-9)",
