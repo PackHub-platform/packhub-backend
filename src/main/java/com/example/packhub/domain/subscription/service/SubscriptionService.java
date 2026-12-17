@@ -29,12 +29,14 @@ import com.example.packhub.global.toss.TossPaymentsException;
 import com.example.packhub.global.toss.dto.TossBilling;
 import com.example.packhub.global.toss.dto.TossCard;
 import com.example.packhub.global.toss.dto.TossPayment;
+import java.time.Duration;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -67,7 +69,13 @@ public class SubscriptionService {
 		SubscriptionStatus.CANCEL_SCHEDULED);
 	private static final DateTimeFormatter ORDER_DATE = DateTimeFormatter.ofPattern("yyyyMMdd");
 	private static final int MAX_ORDER_NO_ATTEMPTS = 3;
-	private static final String RESULT_UNKNOWN_MESSAGE = "결제 결과를 확인하지 못했습니다. 카드 결제 내역을 확인한 뒤 다시 시도해 주세요.";
+	private static final String NOT_APPROVED_MESSAGE = "결제가 승인되지 않았습니다. 다시 결제해 주세요.";
+	/** 토스 결제 상태 중 돈이 나가지 않은 것이 확실한 상태 (승인 실패, 유효시간 만료, 취소) */
+	private static final Set<String> NOT_APPROVED_STATUSES = Set.of("ABORTED", "EXPIRED", "CANCELED");
+	/** 결과를 모르게 된 뒤 이 시간이 지나도 토스에 결제가 없으면 결제되지 않은 것으로 본다 */
+	private static final Duration NOT_FOUND_FAIL_AFTER = Duration.ofMinutes(10);
+	/** 결과를 모르게 된 뒤 이 시간이 지나도 확정되지 않으면 운영자가 직접 확인하도록 에러 로그를 남긴다 */
+	private static final Duration OPERATOR_CHECK_AFTER = Duration.ofMinutes(30);
 
 	private final PlanRepository planRepository;
 	private final SubscriptionRepository subscriptionRepository;
@@ -95,6 +103,7 @@ public class SubscriptionService {
 		businessVerificationService.validateApproved(memberId);
 		Plan plan = getPayablePlan(request.planId());
 		validateNoSubscriptionInUse(memberId);
+		validateNoUnconfirmedPayment(memberId);
 		String customerKey = getOrCreateCustomerKey(memberId);
 
 		for (int attempt = 1; ; attempt++) {
@@ -111,14 +120,17 @@ public class SubscriptionService {
 	}
 
 	/**
-	 * 결제 승인: 빌링키 발급 → 첫 결제 승인 → 카드·이용권 저장.
+	 * 결제 승인: 빌링키 발급 → 카드(빌링키) 저장 → 첫 결제 승인 → 이용권 저장.
 	 * 같은 회원의 승인은 한 번에 하나씩 처리한다. 회원 행을 잠근 채로 토스를 호출하므로, 다른 주문을 동시에 승인해도
 	 * 뒤의 요청은 앞의 승인이 끝난 뒤 "이용 중 아님" 검사에서 걸린다 (이중 결제 방지).
 	 * READ_COMMITTED인 이유: MySQL 기본(REPEATABLE READ)에서는 잠금을 기다린 뒤에도 트랜잭션 처음에 본 데이터를 계속 봐서,
 	 * 앞의 승인이 저장한 이용권이 보이지 않는다.
 	 * 토스에서 실패하면 주문을 FAILED로 남기고(롤백하지 않음) 400 PAYMENT_FAILED를 준다.
+	 * 승인 결과를 모르면 주문을 UNCONFIRMED로, 카드(빌링키)도 그대로 남기고 503 PAYMENT_RESULT_UNKNOWN을 준다.
+	 * 실제로 결제됐을 수 있기 때문이다. 스케줄러가 다시 조회해 확정한다 (reconcile).
 	 */
-	@Transactional(noRollbackFor = PaymentFailedException.class, isolation = Isolation.READ_COMMITTED)
+	@Transactional(noRollbackFor = {PaymentFailedException.class, PaymentResultUnknownException.class},
+		isolation = Isolation.READ_COMMITTED)
 	public ConfirmResponse confirm(Long memberId, ConfirmRequest request) {
 		companyMemberValidator.validate(memberId);
 		businessVerificationService.validateApproved(memberId);
@@ -130,18 +142,52 @@ public class SubscriptionService {
 			throw new BusinessException(ErrorCode.ORDER_ALREADY_PROCESSED);
 		}
 		validateNoSubscriptionInUse(memberId);
+		validateNoUnconfirmedPayment(memberId);
 		// 결제 요청 때 만들었으므로 항상 있다. 이 기능 배포 전에 만든 주문이면 없을 수 있어 새로 결제하게 한다
 		String customerKey = memberRepository.findCustomerKey(memberId)
 			.orElseThrow(() -> fail(order, "결제 정보를 찾을 수 없습니다. 처음부터 다시 결제해 주세요."));
 
 		TossBilling billing = issueBillingKey(order, request.authKey(), customerKey);
-		TossPayment approved = approve(order, billing.billingKey(), customerKey);
-
-		PaymentMethod method = paymentMethodRepository.save(registerCard(memberId, billing, approved));
-		Subscription subscription = subscriptionRepository.save(Subscription.startPaid(
-			memberId, order.getPlanId(), order.getBillingCycle(), LocalDate.now(), method.getPaymentMethodId()));
-		order.complete(subscription, method, approved.paymentKey(), approved.receiptUrl(), paidAt(approved));
+		PaymentMethod method = paymentMethodRepository.save(registerCard(memberId, billing));
+		order.attachPaymentMethod(method);
+		TossPayment approved = approve(order, method, billing.billingKey(), customerKey);
+		completeOrder(order, method, approved);
 		return ConfirmResponse.from(order);
+	}
+
+	/**
+	 * 승인 결과를 모르는(UNCONFIRMED) 주문을 토스에 다시 조회해 확정한다. 스케줄러가 주기적으로 부른다.
+	 * 결제됐으면 PAID + 이용권 생성, 결제되지 않은 것이 확실하면 FAILED + 빌링키 삭제, 그래도 모르면 그대로 둔다.
+	 * 결제 승인과 같은 순서(회원 → 주문)로 잠가, 둘이 동시에 돌아도 서로를 기다리며 멈추지 않는다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void reconcile(String orderNo) {
+		// 주문을 잠그기 전에 엔티티를 읽어 두면 잠근 뒤에도 예전 값을 쓰게 되므로, 회원 ID만 먼저 읽는다
+		Long memberId = paymentRepository.findMemberIdByOrderNo(orderNo).orElseThrow();
+		memberRepository.findForUpdateByMemberId(memberId);
+		Payment order = paymentRepository.findForUpdateByOrderNo(orderNo).orElseThrow();
+		if (!order.isUnconfirmed()) {
+			return;
+		}
+		PaymentMethod method = paymentMethodRepository.findById(order.getPaymentMethodId()).orElseThrow();
+
+		TossCheck check = checkWithToss(order, true);
+		if (check.isPaid()) {
+			completeOrder(order, method, check.paid());
+			log.info("결과를 모르던 결제를 확인했다: 결제 완료, orderNo={}", orderNo);
+		} else if (check.isFailed()) {
+			discardCard(method, billingKeyEncryptor.decrypt(method.getPgBillingKey()));
+			order.fail(check.failureReason());
+			log.info("결과를 모르던 결제를 확인했다: 결제 안 됨, orderNo={}", orderNo);
+		} else if (order.getUpdatedAt().isBefore(LocalDateTime.now().minus(OPERATOR_CHECK_AFTER))) {
+			log.error("결제 결과를 {}분 넘게 확인하지 못했다. 토스 상점관리자에서 직접 확인해야 한다: orderNo={}",
+				OPERATOR_CHECK_AFTER.toMinutes(), orderNo);
+		}
+	}
+
+	/** 결과를 다시 확인할(UNCONFIRMED) 주문번호 */
+	public List<String> findUnconfirmedOrderNos() {
+		return paymentRepository.findOrderNosByStatus(PaymentStatus.UNCONFIRMED);
 	}
 
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
@@ -201,33 +247,108 @@ public class SubscriptionService {
 
 	/**
 	 * 빌링키로 첫 결제를 승인한다. 금액은 프론트가 보낸 값이 아니라 저장된 주문 금액이다.
-	 * 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해, 승인됐으면 성공으로 이어 간다.
-	 * 실패하면 이번에 받은 빌링키는 쓸 일이 없으므로 토스에서 지운다.
+	 * 토스가 거절하면 실패로 끝내고, 이번에 받은 빌링키는 쓸 일이 없으므로 지운다.
+	 * 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해 확정하고, 그래도 모르면 UNCONFIRMED로 남긴다.
 	 */
-	private TossPayment approve(Payment order, String billingKey, String customerKey) {
+	private TossPayment approve(Payment order, PaymentMethod method, String billingKey, String customerKey) {
 		try {
 			return tossPaymentsClient.approveBilling(billingKey, customerKey, order.getAmount(), order.getOrderNo(),
 				orderName(order));
 		} catch (TossPaymentsException e) {
-			if (e.isResultUnknown()) {
-				Optional<TossPayment> approved = findApprovedPayment(order);
-				if (approved.isPresent()) {
-					return approved.get();
-				}
+			if (!e.isResultUnknown()) {
+				discardCard(method, billingKey);
+				throw fail(order, e.getMessage());
 			}
-			deleteBillingKeyQuietly(billingKey);
-			throw fail(order, e.isResultUnknown() ? RESULT_UNKNOWN_MESSAGE : e.getMessage());
+		}
+		// 방금 승인을 보냈으므로 "결제 없음"은 아직 처리 중이라서일 수 있다. 여기서는 실패로 보지 않는다
+		TossCheck check = checkWithToss(order, false);
+		if (check.isPaid()) {
+			return check.paid();
+		}
+		if (check.isFailed()) {
+			discardCard(method, billingKey);
+			throw fail(order, check.failureReason());
+		}
+		order.markUnconfirmed();
+		throw new PaymentResultUnknownException();
+	}
+
+	/**
+	 * 주문번호로 토스 결제를 조회해 결과를 정한다.
+	 * DONE이고 금액이 같으면 결제됨, ABORTED·EXPIRED·CANCELED면 결제 안 됨, 나머지는 모름.
+	 * 결제가 없으면(404) 승인 요청이 토스에 닿지 않았거나 아직 처리 중이다. 결과를 모르게 된 뒤 10분이 지나도 없을 때만 결제 안 됨으로 본다.
+	 *
+	 * @param afterWaiting 다시 조회하는 것인지 (reconcile). 이때 주문의 updatedAt은 UNCONFIRMED가 된 시각이다
+	 */
+	private TossCheck checkWithToss(Payment order, boolean afterWaiting) {
+		Optional<TossPayment> found;
+		try {
+			found = tossPaymentsClient.findPaymentByOrderId(order.getOrderNo());
+		} catch (TossPaymentsException e) {
+			log.warn("결제 결과를 조회하지 못했다: orderNo={}", order.getOrderNo(), e);
+			return TossCheck.unknown();
+		}
+		if (found.isEmpty()) {
+			boolean waitedEnough = afterWaiting
+				&& order.getUpdatedAt().isBefore(LocalDateTime.now().minus(NOT_FOUND_FAIL_AFTER));
+			return waitedEnough ? TossCheck.failed(NOT_APPROVED_MESSAGE) : TossCheck.unknown();
+		}
+		TossPayment payment = found.get();
+		if (payment.isDone()) {
+			if (order.getAmount().equals(payment.totalAmount())) {
+				return TossCheck.paid(payment);
+			}
+			log.error("토스 결제 금액이 주문 금액과 다르다. 토스 상점관리자에서 직접 확인해야 한다: orderNo={}, 주문={}, 토스={}",
+				order.getOrderNo(), order.getAmount(), payment.totalAmount());
+			return TossCheck.unknown();
+		}
+		if (NOT_APPROVED_STATUSES.contains(payment.status())) {
+			return TossCheck.failed(NOT_APPROVED_MESSAGE);
+		}
+		return TossCheck.unknown();
+	}
+
+	/** 결제 성공: 이용권을 만들고 주문을 결제 완료로 바꾼다. 이용 기간은 토스 승인일부터 센다 */
+	private void completeOrder(Payment order, PaymentMethod method, TossPayment approved) {
+		LocalDateTime paidAt = paidAt(approved);
+		Subscription subscription = subscriptionRepository.save(Subscription.startPaid(order.getMemberId(),
+			order.getPlanId(), order.getBillingCycle(), paidAt.toLocalDate(), method.getPaymentMethodId()));
+		order.complete(subscription, method, approved.paymentKey(), approved.receiptUrl(), paidAt);
+	}
+
+	/** 결제되지 않은 주문의 카드: 토스의 빌링키를 지우고 카드는 소프트 삭제한다 */
+	private void discardCard(PaymentMethod method, String billingKey) {
+		deleteBillingKeyQuietly(billingKey);
+		method.delete();
+	}
+
+	private void validateNoUnconfirmedPayment(Long memberId) {
+		if (paymentRepository.existsByMemberIdAndStatus(memberId, PaymentStatus.UNCONFIRMED)) {
+			throw new BusinessException(ErrorCode.PAYMENT_RESULT_PENDING);
 		}
 	}
 
-	private Optional<TossPayment> findApprovedPayment(Payment order) {
-		try {
-			return tossPaymentsClient.findPaymentByOrderId(order.getOrderNo())
-				.filter(TossPayment::isDone)
-				.filter(payment -> order.getAmount().equals(payment.totalAmount()));
-		} catch (TossPaymentsException e) {
-			log.error("결제 결과를 확인하지 못했다. 토스 상점관리자에서 직접 확인해야 한다: orderNo={}", order.getOrderNo(), e);
-			return Optional.empty();
+	/** 토스 조회 결과. paid가 있으면 결제됨, failureReason이 있으면 결제 안 됨, 둘 다 없으면 모름 */
+	private record TossCheck(TossPayment paid, String failureReason) {
+
+		static TossCheck paid(TossPayment payment) {
+			return new TossCheck(payment, null);
+		}
+
+		static TossCheck failed(String reason) {
+			return new TossCheck(null, reason);
+		}
+
+		static TossCheck unknown() {
+			return new TossCheck(null, null);
+		}
+
+		boolean isPaid() {
+			return paid != null;
+		}
+
+		boolean isFailed() {
+			return failureReason != null;
 		}
 	}
 
@@ -244,9 +365,9 @@ public class SubscriptionService {
 		return new PaymentFailedException(reason);
 	}
 
-	/** 카드 정보는 빌링키 발급 응답을 쓰고, 없으면 결제 승인 응답을 쓴다 */
-	private PaymentMethod registerCard(Long memberId, TossBilling billing, TossPayment approved) {
-		TossCard card = billing.card() != null ? billing.card() : approved.card();
+	/** 카드 정보는 빌링키 발급 응답에서 가져온다. 결제 승인 전에 저장해야 결과를 모를 때도 빌링키를 남길 수 있다 */
+	private PaymentMethod registerCard(Long memberId, TossBilling billing) {
+		TossCard card = billing.card();
 		String issuerCode = card == null ? null : card.issuerCode();
 		return PaymentMethod.registerCard(memberId, billingKeyEncryptor.encrypt(billing.billingKey()),
 			TossCardCompany.nameOf(issuerCode),

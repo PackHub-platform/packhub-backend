@@ -30,6 +30,8 @@ import com.example.packhub.domain.subscription.repository.PaymentMethodRepositor
 import com.example.packhub.domain.subscription.repository.PaymentRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
 import com.example.packhub.domain.subscription.service.BillingKeyEncryptor;
+import com.example.packhub.domain.subscription.service.PaymentReconcileScheduler;
+import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.example.packhub.global.toss.TossPaymentsClient;
 import com.example.packhub.global.toss.TossPaymentsException;
@@ -55,6 +57,7 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
@@ -103,8 +106,18 @@ class SubscriptionApiTest {
 	@Autowired
 	private JwtProvider jwtProvider;
 
+	@Autowired
+	private SubscriptionService subscriptionService;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
 	@MockitoBean
 	private TossPaymentsClient tossPaymentsClient;
+
+	/** 테스트 중에 스케줄러가 저절로 돌지 않게 한다. 다시 조회는 subscriptionService.reconcile을 직접 부른다 */
+	@MockitoBean
+	private PaymentReconcileScheduler paymentReconcileScheduler;
 
 	/** 결제·상담은 기업회원만 할 수 있어서 테스트마다 회원을 실제로 저장한다 */
 	private Long company;
@@ -373,7 +386,9 @@ class SubscriptionApiTest {
 		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
 		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
 		assertThat(subscriptionRepository.count()).isZero();
-		assertThat(paymentMethodRepository.count()).isZero();
+		// 빌링키를 발급받자마자 카드를 저장하므로 행은 있고, 실패하면 소프트 삭제된다
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNotNull());
 	}
 
 	@Test
@@ -404,10 +419,38 @@ class SubscriptionApiTest {
 	}
 
 	@Test
-	void 승인_결과를_모르고_조회해도_결제가_없으면_실패로_처리한다() throws Exception {
+	void 승인_결과를_모르고_조회해도_결제가_없으면_확인_필요로_남기고_빌링키를_지우지_않는다() throws Exception {
+		String orderNo = unconfirmedOrder();
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNull());
+		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 승인_결과를_모르고_조회도_실패하면_확인_필요로_남긴다() throws Exception {
 		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
 			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
-		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		given(tossPaymentsClient.findPaymentByOrderId(anyString()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 승인_결과를_모르고_조회한_결제가_승인_실패면_실패로_처리하고_빌링키를_지운다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString()))
+			.willAnswer(invocation -> Optional.of(tossPayment(invocation.getArgument(0), "ABORTED", 29000L)));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
 		confirm(company, orderNo)
@@ -416,7 +459,72 @@ class SubscriptionApiTest {
 
 		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
 		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+	}
+
+	@Test
+	void 확인_필요_주문은_다시_조회해_승인됐으면_결제_완료와_이용권으로_확정한다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+
+		subscriptionService.reconcile(orderNo);
+
+		Payment paid = findPayment(orderNo);
+		assertThat(paid.getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(paid.getPgTransactionId()).isEqualTo(PAYMENT_KEY);
+		Subscription subscription = subscriptionRepository.findAll().get(0);
+		assertThat(subscription.getMemberId()).isEqualTo(company);
+		assertThat(subscription.getPaymentMethodId()).isEqualTo(paid.getPaymentMethodId());
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 확인_필요_주문이_10분이_지나도_토스에_없으면_실패로_확정하고_빌링키를_지운다() throws Exception {
+		String orderNo = unconfirmedOrder();
+
+		subscriptionService.reconcile(orderNo);
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED); // 10분이 안 됐으면 그대로
+
+		unconfirmedSince(orderNo, LocalDateTime.now().minusMinutes(11));
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNotNull());
 		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 토스_결제_금액이_주문과_다르면_확정하지_않고_확인_필요로_남긴다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 1000L)));
+
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 확인_필요_주문이_있으면_새로_결제를_요청하거나_승인할_수_없다() throws Exception {
+		String pendingOrderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		unconfirmedOrder();
+
+		order(company, BASIC, "MONTHLY", true)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+		confirm(company, pendingOrderNo)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+	}
+
+	@Test
+	void 스케줄러는_확인_필요_주문만_다시_조회한다() throws Exception {
+		String unconfirmed = unconfirmedOrder();
+		orderNo(order(otherCompany, BASIC, "MONTHLY", true)); // 결제 대기 주문은 대상이 아니다
+
+		assertThat(subscriptionService.findUnconfirmedOrderNos()).containsExactly(unconfirmed);
 	}
 
 	@Test
@@ -572,6 +680,27 @@ class SubscriptionApiTest {
 		} catch (Exception e) {
 			throw new IllegalStateException(e);
 		}
+	}
+
+	/** 승인 결과를 모르고 조회해도 결제가 없어 확인 필요(UNCONFIRMED)로 남은 주문을 만든다 */
+	private String unconfirmedOrder() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+		return orderNo;
+	}
+
+	/** 확인 필요가 된 시각(updatedAt)을 옮긴다. 시간이 지난 뒤의 다시 조회를 확인할 때 쓴다 */
+	private void unconfirmedSince(String orderNo, LocalDateTime time) {
+		jdbcTemplate.update("UPDATE Payment SET updatedAt = ? WHERE orderNo = ?", time, orderNo);
+	}
+
+	private static TossPayment tossPayment(String orderId, String status, Long amount) {
+		return new TossPayment(PAYMENT_KEY, orderId, status, amount, null, HYUNDAI_CREDIT, null);
 	}
 
 	/** 토스 결제 승인 성공 응답 (자동결제 승인·주문번호 조회 공용) */

@@ -7,6 +7,8 @@ import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
@@ -18,4 +20,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 	Optional<Payment> findForUpdateByOrderNo(String orderNo);
 
 	List<Payment> findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(Long memberId, PaymentStatus status);
+
+	@Query("select p.memberId from Payment p where p.orderNo = :orderNo")
+	Optional<Long> findMemberIdByOrderNo(@Param("orderNo") String orderNo);
+
+	boolean existsByMemberIdAndStatus(Long memberId, PaymentStatus status);
+
+	/** 결과를 다시 확인할 주문 (UNCONFIRMED) */
+	@Query("select p.orderNo from Payment p where p.status = :status order by p.paymentId")
+	List<String> findOrderNosByStatus(@Param("status") PaymentStatus status);
 }

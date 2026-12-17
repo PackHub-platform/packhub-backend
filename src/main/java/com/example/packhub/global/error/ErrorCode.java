@@ -50,6 +50,8 @@ public enum ErrorCode {
 	ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 주문입니다."),
 	ORDER_ALREADY_PROCESSED(HttpStatus.CONFLICT, "이미 처리된 주문입니다."),
 	PAYMENT_FAILED(HttpStatus.BAD_REQUEST, "결제에 실패했습니다."),
+	PAYMENT_RESULT_UNKNOWN(HttpStatus.SERVICE_UNAVAILABLE, "결제 결과를 확인하고 있습니다. 잠시 뒤 주문 상태를 확인해 주세요."),
+	PAYMENT_RESULT_PENDING(HttpStatus.CONFLICT, "결과를 확인하고 있는 결제가 있어 새로 결제할 수 없습니다. 잠시 뒤 다시 시도해 주세요."),
 
 	// 업체
 	SUBSCRIPTION_REQUIRED(HttpStatus.FORBIDDEN, "이용권을 결제한 뒤 이용할 수 있습니다."),
