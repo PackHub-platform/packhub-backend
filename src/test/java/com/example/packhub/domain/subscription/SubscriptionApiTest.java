@@ -13,6 +13,7 @@ import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.hamcrest.Matchers.containsStringIgnoringCase;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -793,6 +794,84 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 해지_예약하면_자동결제가_꺼지고_종료일까지는_계속_이용한다() throws Exception {
+		LocalDate today = LocalDate.now();
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		String end = today.plusMonths(1).minusDays(1).toString();
+
+		cancellation(company, true)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("CANCEL_SCHEDULED"))
+			.andExpect(jsonPath("$.data.autoRenew").value(false))
+			.andExpect(jsonPath("$.data.nextBillingDate").doesNotExist())
+			.andExpect(jsonPath("$.data.nextBillingAmount").doesNotExist())
+			.andExpect(jsonPath("$.data.currentPeriodEnd").value(end));
+
+		Subscription subscription = subscriptionRepository.findAll().get(0);
+		assertThat(subscription.getCancelRequestedAt()).isNotNull();
+		assertThat(subscription.getPaymentMethodId()).isNotNull(); // 예약 취소에 대비해 카드는 남긴다
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isTrue(); // 종료일까지 이용
+		order(company, BASIC, "MONTHLY", true)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_ALREADY_ACTIVE"));
+		mockMvc.perform(get("/api/v1/subscriptions/me").header(HttpHeaders.AUTHORIZATION, bearer(company)))
+			.andExpect(jsonPath("$.data.status").value("CANCEL_SCHEDULED"));
+	}
+
+	@Test
+	void 해지_예약을_취소하면_자동결제가_다시_켜진다() throws Exception {
+		LocalDate today = LocalDate.now();
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		cancellation(company, true).andExpect(status().isOk());
+
+		cancellation(company, false)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.data.autoRenew").value(true))
+			.andExpect(jsonPath("$.data.nextBillingDate").value(today.plusMonths(1).toString()))
+			.andExpect(jsonPath("$.data.nextBillingAmount").value(29000));
+
+		assertThat(subscriptionRepository.findAll().get(0).getCancelRequestedAt()).isNull();
+	}
+
+	@Test
+	void 해지_예약과_예약_취소는_여러_번_보내도_결과가_같다() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		cancellation(company, false).andExpect(status().isOk())              // 해지 예약 전 취소: 그대로 ACTIVE
+			.andExpect(jsonPath("$.data.status").value("ACTIVE"));
+		cancellation(company, true).andExpect(status().isOk());
+		LocalDateTime requestedAt = subscriptionRepository.findAll().get(0).getCancelRequestedAt();
+
+		cancellation(company, true).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("CANCEL_SCHEDULED"));
+
+		assertThat(subscriptionRepository.findAll().get(0).getCancelRequestedAt()).isEqualTo(requestedAt);
+	}
+
+	@Test
+	void 이용기간이_끝난_뒤에는_해지_예약을_취소할_수_없다() throws Exception {
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		cancellation(company, true).andExpect(status().isOk());
+		jdbcTemplate.update("UPDATE Subscription SET currentPeriodEnd = ? WHERE memberId = ?",
+			LocalDate.now().minusDays(1), company);
+
+		cancellation(company, false)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+	}
+
+	@Test
+	void 이용권이_없거나_일반회원이면_해지할_수_없다() throws Exception {
+		cancellation(company, true)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+		cancellation(general, true)
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("COMPANY_MEMBER_REQUIRED"));
+	}
+
+	@Test
 	void 결제수단을_바꾸면_다음_정기결제부터_새_카드를_쓰고_예전_카드는_지운다() throws Exception {
 		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
@@ -1020,6 +1099,12 @@ class SubscriptionApiTest {
 	}
 
 	/** 두 달 전에 시작한 월 결제 이용권. 종료일이 한 달쯤 전이고, 만료 처리가 없어 상태는 ACTIVE로 남아 있다 */
+	/** cancel이 true면 해지 예약, false면 해지 예약 취소 */
+	private ResultActions cancellation(long memberId, boolean cancel) throws Exception {
+		String url = "/api/v1/subscriptions/me/cancellation";
+		return mockMvc.perform((cancel ? put(url) : delete(url)).header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
 	private ResultActions changePaymentMethod(long memberId, String authKey) throws Exception {
 		return mockMvc.perform(put("/api/v1/subscriptions/me/payment-method")
 			.header(HttpHeaders.AUTHORIZATION, bearer(memberId))

@@ -215,11 +215,7 @@ public class SubscriptionService {
 	 */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public PaymentMethodSummary changePaymentMethod(Long memberId, PaymentMethodChangeRequest request) {
-		companyMemberValidator.validate(memberId);
-		memberRepository.findForUpdateByMemberId(memberId);
-		Subscription subscription = subscriptionRepository
-			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
-			.orElseThrow(() -> new BusinessException(ErrorCode.SUBSCRIPTION_NOT_FOUND));
+		Subscription subscription = lockSubscriptionInUse(memberId);
 		// 이용권이 있으면 결제할 때 만들었으므로 있다. 관리자가 준 이용권이면 없을 수 있어 새로 만든다
 		String customerKey = getOrCreateCustomerKey(memberId);
 
@@ -239,17 +235,51 @@ public class SubscriptionService {
 		return PaymentMethodSummary.from(newMethod);
 	}
 
+	/**
+	 * 자동결제 해지 예약 (11-7). 이용기간 끝까지 이용하고 다음 결제일에는 결제하지 않는다. 환불은 없다.
+	 * 이미 해지 예약 상태면 바꾸지 않는다 (여러 번 보내도 결과가 같다).
+	 * 카드(빌링키)는 지우지 않는다. 종료일 전에 해지 예약을 취소하면 그 카드로 다시 결제하기 때문이다.
+	 * 정기결제와 겹쳐도 해지했는데 결제되는 일이 없도록, 결제 승인처럼 회원 행을 잠그고 READ_COMMITTED로 실행한다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public MySubscriptionResponse scheduleCancel(Long memberId) {
+		Subscription subscription = lockSubscriptionInUse(memberId);
+		subscription.scheduleCancel();
+		return toResponse(subscription, memberId);
+	}
+
+	/** 해지 예약 취소 (11-7). 자동결제를 다시 켠다. 이미 해지 예약이 아니면 바꾸지 않는다. 이용기간이 끝났으면 404다 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public MySubscriptionResponse resume(Long memberId) {
+		Subscription subscription = lockSubscriptionInUse(memberId);
+		subscription.resume();
+		return toResponse(subscription, memberId);
+	}
+
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
 	public MySubscriptionResponse getMySubscription(Long memberId) {
 		return subscriptionRepository
 			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
-			.map(subscription -> MySubscriptionResponse.of(
-				subscription,
-				planRepository.findById(subscription.getPlanId()).orElseThrow(),
-				findPaymentMethod(subscription.getPaymentMethodId()),
-				memberRepository.findCustomerKey(memberId).orElse(null),
-				paymentRepository.findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(memberId, PaymentStatus.PAID)))
+			.map(subscription -> toResponse(subscription, memberId))
 			.orElse(null);
+	}
+
+	/** 기업회원 확인 → 회원 행 잠금 → 이용 중인 이용권 조회. 이용권을 바꾸는 기능(해지·카드 변경)이 맨 앞에서 부른다 */
+	private Subscription lockSubscriptionInUse(Long memberId) {
+		companyMemberValidator.validate(memberId);
+		memberRepository.findForUpdateByMemberId(memberId);
+		return subscriptionRepository
+			.findFirstByMemberIdAndStatusInAndCurrentPeriodEndGreaterThanEqual(memberId, IN_USE, LocalDate.now())
+			.orElseThrow(() -> new BusinessException(ErrorCode.SUBSCRIPTION_NOT_FOUND));
+	}
+
+	private MySubscriptionResponse toResponse(Subscription subscription, Long memberId) {
+		return MySubscriptionResponse.of(
+			subscription,
+			planRepository.findById(subscription.getPlanId()).orElseThrow(),
+			findPaymentMethod(subscription.getPaymentMethodId()),
+			memberRepository.findCustomerKey(memberId).orElse(null),
+			paymentRepository.findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(memberId, PaymentStatus.PAID));
 	}
 
 	/** 이용 기간이 남은(종료일이 오늘 이후인) 이용권이 있는지. 업체 등록처럼 이용권이 있어야 쓸 수 있는 기능에서 확인한다 */

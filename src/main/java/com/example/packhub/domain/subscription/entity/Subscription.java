@@ -60,6 +60,28 @@ public class Subscription extends BaseTimeEntity {
 
 	private LocalDate freeUntil;
 
+	/** 자동결제 해지 예약: 이용은 이용기간 끝까지 계속하고, 다음 결제일의 결제는 하지 않는다 (환불 없음) */
+	public void scheduleCancel() {
+		if (status == SubscriptionStatus.CANCEL_SCHEDULED) {
+			return;
+		}
+		this.status = SubscriptionStatus.CANCEL_SCHEDULED;
+		this.autoRenew = false;
+		this.nextBillingDate = null;
+		this.cancelRequestedAt = LocalDateTime.now();
+	}
+
+	/** 해지 예약 취소: 자동결제를 다시 켠다. 다음 결제일은 이용기간이 끝난 다음 날이다 */
+	public void resume() {
+		if (status != SubscriptionStatus.CANCEL_SCHEDULED) {
+			return;
+		}
+		this.status = SubscriptionStatus.ACTIVE;
+		this.autoRenew = true;
+		this.nextBillingDate = currentPeriodEnd.plusDays(1);
+		this.cancelRequestedAt = null;
+	}
+
 	/** 다음 정기결제부터 쓸 카드를 바꾼다 */
 	public void changePaymentMethod(Long paymentMethodId) {
 		this.paymentMethodId = paymentMethodId;

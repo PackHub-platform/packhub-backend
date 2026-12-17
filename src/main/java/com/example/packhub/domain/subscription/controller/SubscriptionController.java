@@ -21,6 +21,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -73,6 +74,25 @@ public class SubscriptionController {
 	@GetMapping("/me")
 	public ApiResponse<MySubscriptionResponse> getMySubscription(@CurrentMember Long memberId) {
 		return ApiResponse.ok(subscriptionService.getMySubscription(memberId));
+	}
+
+	@Operation(summary = "자동결제 해지 예약 (11-7)",
+		description = "기업회원만. 이용기간 끝(currentPeriodEnd)까지 이용하고 다음 결제일에는 결제하지 않는다. 환불은 없다. "
+			+ "status는 CANCEL_SCHEDULED, autoRenew는 false, nextBillingDate는 null이 된다. "
+			+ "이미 해지 예약 상태여도 200. 응답은 현재 이용권 조회(/me)와 같다. "
+			+ "이용 중인 이용권이 없으면 404 SUBSCRIPTION_NOT_FOUND.")
+	@PutMapping("/me/cancellation")
+	public ApiResponse<MySubscriptionResponse> scheduleCancel(@CurrentMember Long memberId) {
+		return ApiResponse.ok(subscriptionService.scheduleCancel(memberId));
+	}
+
+	@Operation(summary = "해지 예약 취소 (11-7)",
+		description = "기업회원만. 자동결제를 다시 켠다: status ACTIVE, autoRenew true, nextBillingDate는 이용기간 끝 다음 날. "
+			+ "해지 예약 상태가 아니어도 200. 응답은 현재 이용권 조회(/me)와 같다. "
+			+ "이용기간이 이미 끝났으면 404 SUBSCRIPTION_NOT_FOUND (새로 결제해야 한다).")
+	@DeleteMapping("/me/cancellation")
+	public ApiResponse<MySubscriptionResponse> resume(@CurrentMember Long memberId) {
+		return ApiResponse.ok(subscriptionService.resume(memberId));
 	}
 
 	@Operation(summary = "결제수단 변경 (11-8)",
