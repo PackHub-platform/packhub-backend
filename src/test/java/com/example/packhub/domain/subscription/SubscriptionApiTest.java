@@ -4,11 +4,19 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.hamcrest.Matchers.containsStringIgnoringCase;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -29,6 +37,8 @@ import com.example.packhub.domain.subscription.repository.PaymentMethodRepositor
 import com.example.packhub.domain.subscription.repository.PaymentRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
 import com.example.packhub.domain.subscription.service.BillingKeyEncryptor;
+import com.example.packhub.domain.subscription.service.PaymentReconcileScheduler;
+import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.example.packhub.global.toss.TossPaymentsClient;
 import com.example.packhub.global.toss.TossPaymentsException;
@@ -41,7 +51,10 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -51,7 +64,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.util.AopTestUtils;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
@@ -99,8 +115,18 @@ class SubscriptionApiTest {
 	@Autowired
 	private JwtProvider jwtProvider;
 
+	@Autowired
+	private SubscriptionService subscriptionService;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
 	@MockitoBean
 	private TossPaymentsClient tossPaymentsClient;
+
+	/** 테스트 중에 스케줄러가 저절로 돌지 않게 한다. 다시 조회는 subscriptionService.reconcile을 직접 부른다 */
+	@MockitoBean
+	private PaymentReconcileScheduler paymentReconcileScheduler;
 
 	/** 결제·상담은 기업회원만 할 수 있어서 테스트마다 회원을 실제로 저장한다 */
 	private Long company;
@@ -115,7 +141,7 @@ class SubscriptionApiTest {
 
 		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
 			.willAnswer(invocation -> new TossBilling(invocation.getArgument(1), BILLING_KEY, HYUNDAI_CREDIT));
-		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
 			.willAnswer(invocation -> donePayment(invocation.getArgument(3), invocation.getArgument(2)));
 	}
 
@@ -262,6 +288,50 @@ class SubscriptionApiTest {
 	}
 
 	@Test
+	void 결제_승인_도중_예상_밖_오류가_나도_주문과_카드가_남아_결제_확인에서_이용권을_만든다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		// 토스는 결제했지만 응답을 처리하다 TossPaymentsException이 아닌 오류가 난 경우 (응답 형식 오류, 서버 중단 등)
+		willThrow(new IllegalStateException("응답을 읽지 못했다"))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+
+		Payment unconfirmed = findPayment(orderNo);
+		assertThat(unconfirmed.getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED); // 결제 전에 커밋해 둔 주문
+		assertThat(unconfirmed.getPaymentMethodId()).isNotNull();                 // 카드(빌링키)도 남아 있다
+		assertThat(subscriptionRepository.count()).isZero();
+
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+	}
+
+	@Test
+	void 같은_회원이_다른_주문_두_개를_동시에_승인해도_한_번만_결제된다() throws Exception {
+		// 토스 승인이 0.5초 걸리게 해서 두 요청이 겹치게 만든다
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willAnswer(invocation -> {
+				Thread.sleep(500);
+				return donePayment(invocation.getArgument(3), invocation.getArgument(2));
+			});
+		String first = orderNo(order(company, BASIC, "MONTHLY", true));
+		String second = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		CompletableFuture<Integer> firstStatus = CompletableFuture.supplyAsync(() -> confirmStatus(company, first));
+		CompletableFuture<Integer> secondStatus = CompletableFuture.supplyAsync(() -> confirmStatus(company, second));
+
+		assertThat(List.of(firstStatus.get(10, TimeUnit.SECONDS), secondStatus.get(10, TimeUnit.SECONDS)))
+			.containsExactlyInAnyOrder(200, 409);
+		verify(tossPaymentsClient, times(1)).approveBilling(anyString(), anyString(), anyLong(), anyString(),
+			anyString(), any());
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+	}
+
+	@Test
 	void 이미_처리된_주문은_다시_승인할_수_없다() throws Exception {
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 		confirm(company, orderNo).andExpect(status().isOk());
@@ -303,7 +373,7 @@ class SubscriptionApiTest {
 
 		verify(tossPaymentsClient).issueBillingKey(AUTH_KEY, customerKey);
 		verify(tossPaymentsClient).approveBilling(BILLING_KEY, customerKey, 29000L, orderNo,
-			"PackHub Basic 월간 이용권");
+			"PackHub Basic 월간 이용권", null);
 		PaymentMethod method = paymentMethodRepository.findAll().get(0);
 		assertThat(method.getMemberId()).isEqualTo(company);
 		assertThat(method.getPgBillingKey()).isNotEqualTo(BILLING_KEY);
@@ -316,7 +386,7 @@ class SubscriptionApiTest {
 	@Test
 	void 빌링키_발급이_거절되면_주문이_실패로_남고_토스_안내_문구를_준다() throws Exception {
 		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
-			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", null));
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", 400));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
 		confirm(company, orderNo)
@@ -328,16 +398,16 @@ class SubscriptionApiTest {
 		assertThat(failed.getStatus()).isEqualTo(PaymentStatus.FAILED);
 		assertThat(failed.getFailureReason()).isEqualTo("카드 정보를 다시 확인해주세요.");
 		verify(tossPaymentsClient, never()).approveBilling(anyString(), anyString(), anyLong(), anyString(),
-			anyString());
+			anyString(), any());
 		assertThat(subscriptionRepository.count()).isZero();
 		assertThat(paymentMethodRepository.count()).isZero();
 	}
 
 	@Test
 	void 결제_승인이_거절되면_주문이_실패로_남고_빌링키를_지운다() throws Exception {
-		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
 			.willThrow(TossPaymentsException.rejected("REJECT_CARD_PAYMENT", "한도초과 혹은 잔액부족으로 결제에 실패했습니다.",
-				null));
+				403));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
 		confirm(company, orderNo)
@@ -348,13 +418,15 @@ class SubscriptionApiTest {
 		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
 		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
 		assertThat(subscriptionRepository.count()).isZero();
-		assertThat(paymentMethodRepository.count()).isZero();
+		// 빌링키를 발급받자마자 카드를 저장하므로 행은 있고, 실패하면 소프트 삭제된다
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNotNull());
 	}
 
 	@Test
 	void 실패한_주문은_다시_승인할_수_없다() throws Exception {
 		given(tossPaymentsClient.issueBillingKey(anyString(), anyString()))
-			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", null));
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_COMPANY", "카드 정보를 다시 확인해주세요.", 400));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 		confirm(company, orderNo).andExpect(status().isBadRequest());
 
@@ -365,8 +437,8 @@ class SubscriptionApiTest {
 
 	@Test
 	void 승인_결과를_모르면_주문번호로_조회해_승인됐으면_성공으로_처리한다() throws Exception {
-		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
-			.willThrow(TossPaymentsException.unknown(null, "결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
 
@@ -379,10 +451,38 @@ class SubscriptionApiTest {
 	}
 
 	@Test
-	void 승인_결과를_모르고_조회해도_결제가_없으면_실패로_처리한다() throws Exception {
-		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString()))
-			.willThrow(TossPaymentsException.unknown(null, "결제사 응답이 없습니다.", null));
-		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+	void 승인_결과를_모르고_조회해도_결제가_없으면_확인_필요로_남기고_빌링키를_지우지_않는다() throws Exception {
+		String orderNo = unconfirmedOrder();
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNull());
+		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 승인_결과를_모르고_조회도_실패하면_확인_필요로_남긴다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 승인_결과를_모르고_조회한_결제가_승인_실패면_실패로_처리하고_빌링키를_지운다() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString()))
+			.willAnswer(invocation -> Optional.of(tossPayment(invocation.getArgument(0), "ABORTED", 29000L)));
 		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
 
 		confirm(company, orderNo)
@@ -391,7 +491,211 @@ class SubscriptionApiTest {
 
 		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
 		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+	}
+
+	@Test
+	void 확인_필요_주문은_다시_조회해_승인됐으면_결제_완료와_이용권으로_확정한다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+
+		subscriptionService.reconcile(orderNo);
+
+		Payment paid = findPayment(orderNo);
+		assertThat(paid.getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(paid.getPgTransactionId()).isEqualTo(PAYMENT_KEY);
+		Subscription subscription = subscriptionRepository.findAll().get(0);
+		assertThat(subscription.getMemberId()).isEqualTo(company);
+		assertThat(subscription.getPaymentMethodId()).isEqualTo(paid.getPaymentMethodId());
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 확인_필요_주문이_10분이_지나도_토스에_없으면_실패로_확정하고_빌링키를_지운다() throws Exception {
+		String orderNo = unconfirmedOrder();
+
+		subscriptionService.reconcile(orderNo);
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED); // 10분이 안 됐으면 그대로
+
+		unconfirmedSince(orderNo, LocalDateTime.now().minusMinutes(11));
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.FAILED);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(paymentMethodRepository.findAll()).singleElement()
+			.satisfies(method -> assertThat(method.getDeletedAt()).isNotNull());
 		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 토스_결제_금액이_주문과_다르면_확정하지_않고_확인_필요로_남긴다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 1000L)));
+
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(subscriptionRepository.count()).isZero();
+	}
+
+	@Test
+	void 확인_필요_주문이_있으면_새로_결제를_요청하거나_승인할_수_없다() throws Exception {
+		String pendingOrderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		unconfirmedOrder();
+
+		order(company, BASIC, "MONTHLY", true)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+		confirm(company, pendingOrderNo)
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+	}
+
+	@Test
+	void 스케줄러는_확인_필요_주문만_다시_조회한다() throws Exception {
+		String unconfirmed = unconfirmedOrder();
+		orderNo(order(otherCompany, BASIC, "MONTHLY", true)); // 결제 대기 주문은 대상이 아니다
+
+		assertThat(subscriptionService.findUnconfirmedOrderNos()).containsExactly(unconfirmed);
+	}
+
+	@Test
+	void 결제_내역은_결제_대기를_빼고_최근_순으로_페이지를_나눠_준다() throws Exception {
+		String failed = failedOrder();
+		orderNo(order(company, BASIC, "MONTHLY", true)); // 결제 대기는 빠진다
+		String paid = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, paid).andExpect(status().isOk());
+		confirm(otherCompany, orderNo(order(otherCompany, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+
+		payments(company, "?page=1&size=1")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.content.length()").value(1))
+			.andExpect(jsonPath("$.data.content[0].orderNo").value(paid))
+			.andExpect(jsonPath("$.data.page").value(1))
+			.andExpect(jsonPath("$.data.totalElements").value(2))
+			.andExpect(jsonPath("$.data.totalPages").value(2));
+		payments(company, "?page=2&size=1")
+			.andExpect(jsonPath("$.data.content[0].orderNo").value(failed))
+			.andExpect(jsonPath("$.data.content[0].status").value("FAILED"));
+	}
+
+	@Test
+	void 결제_상세는_결제수단_이용기간_영수증을_준다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isOk());
+		Payment paid = findPayment(orderNo);
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.orderNo").value(orderNo))
+			.andExpect(jsonPath("$.data.planName").value("PackHub Basic"))
+			.andExpect(jsonPath("$.data.billingCycle").value("MONTHLY"))
+			.andExpect(jsonPath("$.data.amount").value(29000))
+			.andExpect(jsonPath("$.data.status").value("PAID"))
+			.andExpect(jsonPath("$.data.methodSummary").value("현대카드 · 123*"))
+			.andExpect(jsonPath("$.data.orderedAt").isNotEmpty())
+			.andExpect(jsonPath("$.data.paidAt").isNotEmpty())
+			.andExpect(jsonPath("$.data.periodStart").value(paid.getPeriodStart().toString()))
+			.andExpect(jsonPath("$.data.periodEnd").value(paid.getPeriodEnd().toString()))
+			.andExpect(jsonPath("$.data.receiptUrl").value(RECEIPT_URL))
+			.andExpect(jsonPath("$.data.failureReason").isEmpty());
+	}
+
+	@Test
+	void 결제_상세는_실패_사유와_결제_대기_주문도_준다() throws Exception {
+		String failed = failedOrder();
+		String pending = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		payment(company, failed)
+			.andExpect(jsonPath("$.data.status").value("FAILED"))
+			.andExpect(jsonPath("$.data.failureReason").value("한도초과 혹은 잔액부족으로 결제에 실패했습니다."))
+			.andExpect(jsonPath("$.data.paidAt").isEmpty())
+			.andExpect(jsonPath("$.data.receiptUrl").isEmpty());
+		payment(company, pending).andExpect(jsonPath("$.data.status").value("PENDING"));
+	}
+
+	@Test
+	void 다른_회원의_결제와_없는_주문의_상세는_404() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+
+		payment(otherCompany, orderNo)
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("ORDER_NOT_FOUND"));
+		payment(company, "PH-20990101-000001").andExpect(status().isNotFound());
+	}
+
+	@Test
+	void 확인_필요_주문의_상세를_조회하면_토스에_다시_확인해_최신_상태를_준다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("PAID"))
+			.andExpect(jsonPath("$.data.receiptUrl").value(RECEIPT_URL));
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+
+		// 다시 조회해도 이용권이 또 생기지 않는다
+		payment(company, orderNo).andExpect(jsonPath("$.data.status").value("PAID"));
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
+	}
+
+	@Test
+	void 확인_필요_주문을_다시_확인하지_못하면_상세는_확인_필요_그대로다() throws Exception {
+		String orderNo = unconfirmedOrder();
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+
+		payment(company, orderNo)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("UNCONFIRMED"));
+	}
+
+	@Test
+	void 테스트_코드_헤더는_설정이_켜진_서버에서만_토스_결제_승인에_넘긴다() throws Exception {
+		String enabled = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, enabled, "REJECT_CARD_PAYMENT").andExpect(status().isOk()); // 테스트는 local 프로필이라 켜져 있다
+		verify(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), eq(enabled), anyString(),
+			eq("REJECT_CARD_PAYMENT"));
+
+		Object target = AopTestUtils.getTargetObject(subscriptionService);
+		ReflectionTestUtils.setField(target, "testCodeEnabled", false);
+		try {
+			String disabled = orderNo(order(otherCompany, BASIC, "MONTHLY", true));
+			confirm(otherCompany, disabled, "REJECT_CARD_PAYMENT").andExpect(status().isOk());
+			verify(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), eq(disabled), anyString(),
+				isNull());
+		} finally {
+			ReflectionTestUtils.setField(target, "testCodeEnabled", true);
+		}
+	}
+
+	@Test
+	void 브라우저는_결제_승인에_테스트_코드_헤더를_보낼_수_있다() throws Exception {
+		mockMvc.perform(options("/api/v1/subscriptions/confirm")
+				.header(HttpHeaders.ORIGIN, "http://localhost:3000")
+				.header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
+				.header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization,content-type,tosspayments-test-code"))
+			.andExpect(status().isOk())
+			.andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS,
+				containsStringIgnoringCase("TossPayments-Test-Code")));
+	}
+
+	@Test
+	void 결제_요청_후_30분이_지난_주문은_승인하지_않는다() throws Exception {
+		String expired = orderNo(order(company, BASIC, "MONTHLY", true));
+		orderedAt(expired, LocalDateTime.now().minusMinutes(31));
+
+		confirm(company, expired)
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("ORDER_EXPIRED"));
+
+		assertThat(findPayment(expired).getStatus()).isEqualTo(PaymentStatus.PENDING); // 결제 내역에 보이지 않게 그대로 둔다
+		verify(tossPaymentsClient, never()).issueBillingKey(anyString(), anyString());
+
+		String valid = orderNo(order(company, BASIC, "MONTHLY", true));
+		orderedAt(valid, LocalDateTime.now().minusMinutes(29));
+		confirm(company, valid).andExpect(status().isOk());
 	}
 
 	@Test
@@ -532,12 +836,82 @@ class SubscriptionApiTest {
 	}
 
 	private ResultActions confirm(long memberId, String orderNo) throws Exception {
+		return confirm(memberId, orderNo, null);
+	}
+
+	/** testCode가 있으면 토스 에러 재현 헤더(TossPayments-Test-Code)를 붙인다 */
+	private ResultActions confirm(long memberId, String orderNo, String testCode) throws Exception {
 		return mockMvc.perform(post("/api/v1/subscriptions/confirm")
 			.header(HttpHeaders.AUTHORIZATION, bearer(memberId))
+			.headers(testCode == null ? new HttpHeaders() : headersOf("TossPayments-Test-Code", testCode))
 			.contentType(MediaType.APPLICATION_JSON)
 			.content("""
 				{"orderNo":"%s","authKey":"%s"}
 				""".formatted(orderNo, AUTH_KEY)));
+	}
+
+	private static HttpHeaders headersOf(String name, String value) {
+		HttpHeaders headers = new HttpHeaders();
+		headers.set(name, value);
+		return headers;
+	}
+
+	/** 다른 스레드에서 승인할 때 쓴다 (CompletableFuture 안에서는 checked 예외를 던질 수 없다) */
+	private int confirmStatus(long memberId, String orderNo) {
+		try {
+			return confirm(memberId, orderNo).andReturn().getResponse().getStatus();
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
+	}
+
+	/** 토스가 승인을 거절해 실패(FAILED)한 주문을 만든다. 이후 승인은 다시 성공하게 되돌린다 */
+	private String failedOrder() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willThrow(TossPaymentsException.rejected("REJECT_CARD_PAYMENT", "한도초과 혹은 잔액부족으로 결제에 실패했습니다.",
+				403));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isBadRequest());
+		// 예외를 던지게 해 둔 메서드라 given(mock.메서드()) 형태로는 다시 설정할 수 없다
+		willAnswer(invocation -> donePayment(invocation.getArgument(3), invocation.getArgument(2)))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+		return orderNo;
+	}
+
+	private ResultActions payments(long memberId, String query) throws Exception {
+		return mockMvc.perform(get("/api/v1/subscriptions/payments" + query)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	private ResultActions payment(long memberId, String orderNo) throws Exception {
+		return mockMvc.perform(get("/api/v1/subscriptions/payments/" + orderNo)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	/** 승인 결과를 모르고 조회해도 결제가 없어 확인 필요(UNCONFIRMED)로 남은 주문을 만든다 */
+	private String unconfirmedOrder() throws Exception {
+		given(tossPaymentsClient.approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any()))
+			.willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null));
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+		return orderNo;
+	}
+
+	/** 주문 시각(createdAt)을 옮긴다. 결제 요청 후 시간이 지난 주문을 확인할 때 쓴다 */
+	private void orderedAt(String orderNo, LocalDateTime time) {
+		jdbcTemplate.update("UPDATE Payment SET createdAt = ? WHERE orderNo = ?", time, orderNo);
+	}
+
+	/** 확인 필요가 된 시각(updatedAt)을 옮긴다. 시간이 지난 뒤의 다시 조회를 확인할 때 쓴다 */
+	private void unconfirmedSince(String orderNo, LocalDateTime time) {
+		jdbcTemplate.update("UPDATE Payment SET updatedAt = ? WHERE orderNo = ?", time, orderNo);
+	}
+
+	private static TossPayment tossPayment(String orderId, String status, Long amount) {
+		return new TossPayment(PAYMENT_KEY, orderId, status, amount, null, HYUNDAI_CREDIT, null);
 	}
 
 	/** 토스 결제 승인 성공 응답 (자동결제 승인·주문번호 조회 공용) */

@@ -5,16 +5,26 @@ import com.example.packhub.domain.subscription.dto.ConfirmResponse;
 import com.example.packhub.domain.subscription.dto.MySubscriptionResponse;
 import com.example.packhub.domain.subscription.dto.OrderRequest;
 import com.example.packhub.domain.subscription.dto.OrderResponse;
+import com.example.packhub.domain.subscription.dto.PaymentPageResponse;
+import com.example.packhub.domain.subscription.dto.PaymentResponse;
+import com.example.packhub.domain.subscription.dto.PaymentSearchRequest;
+import com.example.packhub.domain.subscription.service.PaymentHistoryService;
 import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.common.ApiResponse;
 import com.example.packhub.global.security.CurrentMember;
+import com.example.packhub.global.toss.TossPaymentsClient;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -28,9 +38,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class SubscriptionController {
 
 	private final SubscriptionService subscriptionService;
+	private final PaymentHistoryService paymentHistoryService;
 
 	@Operation(summary = "이용권 결제 요청 (11-2)",
-		description = "결제 대기(PENDING) 주문을 저장하고 주문번호·금액과 토스 카드 등록창에 쓸 customerKey를 돌려준다.")
+		description = "결제 대기(PENDING) 주문을 저장하고 주문번호·금액과 토스 카드 등록창에 쓸 customerKey를 돌려준다. "
+			+ "결과를 확인하고 있는 결제(UNCONFIRMED)가 있으면 409 PAYMENT_RESULT_PENDING.")
 	@PostMapping
 	public ApiResponse<OrderResponse> createOrder(@CurrentMember Long memberId,
 		@Valid @RequestBody OrderRequest request) {
@@ -39,16 +51,39 @@ public class SubscriptionController {
 
 	@Operation(summary = "결제 승인 처리 (11-4)",
 		description = "토스 카드 등록창이 돌려준 authKey로 빌링키를 발급받고, 저장된 주문 금액으로 첫 결제를 승인한다. "
-			+ "실패하면 주문은 FAILED로 남고 400 PAYMENT_FAILED(메시지는 토스 안내 문구)를 준다.")
+			+ "실패하면 주문은 FAILED로 남고 400 PAYMENT_FAILED(메시지는 토스 안내 문구)를 준다. "
+			+ "승인 결과를 확인하지 못하면 주문은 UNCONFIRMED로 남고 503 PAYMENT_RESULT_UNKNOWN을 준다. "
+			+ "이때는 결제 상세(GET /payments/{orderNo})로 상태를 확인한다. 서버도 1분마다 다시 확인해 PAID·FAILED로 확정한다. "
+			+ "결과를 확인하고 있는 결제가 있으면 409 PAYMENT_RESULT_PENDING. "
+			+ "결제 요청 후 30분이 지난 주문은 400 ORDER_EXPIRED (처음부터 다시 결제).")
 	@PostMapping("/confirm")
 	public ApiResponse<ConfirmResponse> confirm(@CurrentMember Long memberId,
-		@Valid @RequestBody ConfirmRequest request) {
-		return ApiResponse.ok(subscriptionService.confirm(memberId, request));
+		@Valid @RequestBody ConfirmRequest request,
+		@Parameter(description = "로컬·개발 서버에서 토스 에러를 재현할 에러 코드 (예: REJECT_CARD_PAYMENT). "
+			+ "토스 결제 승인 호출에 그대로 붙인다. 운영 서버에서는 무시한다.")
+		@RequestHeader(value = TossPaymentsClient.TEST_CODE, required = false) String testCode) {
+		return ApiResponse.ok(subscriptionService.confirm(memberId, request, testCode));
 	}
 
 	@Operation(summary = "현재 이용권 조회 (11-5)", description = "이용 중인 이용권이 없으면 data가 없다.")
 	@GetMapping("/me")
 	public ApiResponse<MySubscriptionResponse> getMySubscription(@CurrentMember Long memberId) {
 		return ApiResponse.ok(subscriptionService.getMySubscription(memberId));
+	}
+
+	@Operation(summary = "결제 내역 목록 (11-9)",
+		description = "내 결제 내역을 최근 순으로 준다. 결제 대기(PENDING) 주문은 빠진다. page는 1부터 시작한다.")
+	@GetMapping("/payments")
+	public ApiResponse<PaymentPageResponse> getPayments(@CurrentMember Long memberId,
+		@ParameterObject @Valid @ModelAttribute PaymentSearchRequest request) {
+		return ApiResponse.ok(paymentHistoryService.getPayments(memberId, request));
+	}
+
+	@Operation(summary = "결제 상세·주문 상태 조회 (11-9)",
+		description = "내 주문 한 건을 상태와 관계없이 준다. 결과를 확인하고 있는(UNCONFIRMED) 주문이면 토스에 다시 확인한 뒤 "
+			+ "최신 상태를 준다 (토스가 응답하지 않으면 최대 1분쯤 걸릴 수 있다). 없거나 다른 회원의 주문이면 404 ORDER_NOT_FOUND.")
+	@GetMapping("/payments/{orderNo}")
+	public ApiResponse<PaymentResponse> getPayment(@CurrentMember Long memberId, @PathVariable String orderNo) {
+		return ApiResponse.ok(paymentHistoryService.getPayment(memberId, orderNo));
 	}
 }

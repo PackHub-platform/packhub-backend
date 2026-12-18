@@ -4,7 +4,6 @@ import com.example.packhub.global.toss.dto.TossBilling;
 import com.example.packhub.global.toss.dto.TossError;
 import com.example.packhub.global.toss.dto.TossPayment;
 import java.util.Optional;
-import java.util.UUID;
 import java.util.function.Supplier;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -26,6 +25,7 @@ import org.springframework.web.client.RestClientResponseException;
 public class TossPaymentsClient {
 
 	private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+	public static final String TEST_CODE = "TossPayments-Test-Code";
 	/** 첫 요청이 아직 처리 중일 때 같은 멱등키로 다시 보내면 돌아온다. 결과를 아직 모르는 상태다 */
 	private static final String IDEMPOTENT_REQUEST_PROCESSING = "IDEMPOTENT_REQUEST_PROCESSING";
 
@@ -42,13 +42,20 @@ public class TossPaymentsClient {
 
 	/**
 	 * 빌링키로 결제를 승인한다. POST /v1/billing/{billingKey}
-	 * 같은 요청이 두 번 결제되지 않도록 멱등키를 붙인다.
+	 * 같은 주문이 두 번 결제되지 않도록 주문번호를 멱등키로 쓴다. 같은 주문을 다시 보내면 토스가 첫 결과를 돌려준다.
+	 *
+	 * @param testCode 토스 에러를 재현할 에러 코드 (TossPayments-Test-Code 헤더). 없으면 null. 테스트 키에서만 동작하고 라이브 키에서는 토스가 무시한다
 	 */
 	public TossPayment approveBilling(String billingKey, String customerKey, long amount, String orderId,
-		String orderName) {
+		String orderName, String testCode) {
 		return call(() -> tossRestClient.post()
 			.uri("/v1/billing/{billingKey}", billingKey)
-			.header(IDEMPOTENCY_KEY, UUID.randomUUID().toString())
+			.header(IDEMPOTENCY_KEY, orderId)
+			.headers(headers -> {
+				if (testCode != null) {
+					headers.set(TEST_CODE, testCode);
+				}
+			})
 			.body(new ApproveBillingRequest(customerKey, amount, orderId, orderName))
 			.retrieve()
 			.body(TossPayment.class));
@@ -62,8 +69,7 @@ public class TossPaymentsClient {
 				.retrieve()
 				.body(TossPayment.class)));
 		} catch (TossPaymentsException e) {
-			if (e.getCause() instanceof RestClientResponseException responseException
-				&& responseException.getStatusCode().isSameCodeAs(HttpStatus.NOT_FOUND)) {
+			if (Integer.valueOf(HttpStatus.NOT_FOUND.value()).equals(e.getHttpStatus())) {
 				return Optional.empty();
 			}
 			throw e;
@@ -78,24 +84,31 @@ public class TossPaymentsClient {
 			.toBodilessEntity());
 	}
 
+	/**
+	 * Spring 예외의 메시지에는 요청 주소가 들어 있고, 승인·삭제 주소에는 빌링키가 있다.
+	 * 그래서 Spring 예외는 로그에 남기지도, TossPaymentsException의 원인으로 붙이지도 않는다.
+	 */
 	private <T> T call(Supplier<T> request) {
 		try {
 			return request.get();
 		} catch (HttpClientErrorException e) {
 			TossError error = errorOf(e);
+			int status = e.getStatusCode().value();
 			if (IDEMPOTENT_REQUEST_PROCESSING.equals(error.code())) {
-				throw TossPaymentsException.unknown(error.code(), error.message(), e);
+				throw TossPaymentsException.unknown(error.code(), error.message(), status);
 			}
-			log.warn("토스페이먼츠 요청 거절: status={}, code={}, message={}", e.getStatusCode(), error.code(),
-				error.message());
-			throw TossPaymentsException.rejected(error.code(), error.message(), e);
+			log.warn("토스페이먼츠 요청 거절: status={}, code={}, message={}", status, error.code(), error.message());
+			throw TossPaymentsException.rejected(error.code(), error.message(), status);
 		} catch (HttpServerErrorException e) {
 			TossError error = errorOf(e);
-			log.error("토스페이먼츠 서버 오류: status={}, code={}", e.getStatusCode(), error.code(), e);
-			throw TossPaymentsException.unknown(error.code(), error.message(), e);
+			int status = e.getStatusCode().value();
+			log.error("토스페이먼츠 서버 오류: status={}, code={}", status, error.code());
+			throw TossPaymentsException.unknown(error.code(), error.message(), status);
 		} catch (ResourceAccessException e) {
-			log.error("토스페이먼츠 응답 없음 (타임아웃·네트워크)", e);
-			throw TossPaymentsException.unknown(null, "결제사 응답이 없습니다.", e);
+			// 가장 안쪽 원인(예: SocketTimeoutException "Read timed out")에는 요청 주소가 없다
+			Throwable cause = e.getMostSpecificCause() == e ? null : e.getMostSpecificCause();
+			log.error("토스페이먼츠 응답 없음 (타임아웃·네트워크): {}", String.valueOf(cause));
+			throw TossPaymentsException.noResponse("결제사 응답이 없습니다.", cause);
 		}
 	}
 

@@ -90,7 +90,8 @@ public class SecurityConfig {
 		CorsConfiguration config = new CorsConfiguration();
 		config.setAllowedOrigins(corsProperties.allowedOrigins());
 		config.setAllowedMethods(List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
-		config.setAllowedHeaders(List.of("Authorization", "Content-Type"));
+		// TossPayments-Test-Code: 결제 승인에서 토스 에러를 재현할 때 프론트가 보낸다 (local·dev에서만 쓰임, SubscriptionService)
+		config.setAllowedHeaders(List.of("Authorization", "Content-Type", "TossPayments-Test-Code"));
 		config.setMaxAge(3600L); // 브라우저가 사전 확인 결과를 1시간 기억한다
 		UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
 		source.registerCorsConfiguration("/api/**", config);
