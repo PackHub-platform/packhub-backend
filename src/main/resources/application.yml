@@ -3,6 +3,8 @@ spring:
     name: packhub
   profiles:
     default: local # 프로필을 지정하지 않으면 local로 실행
+  lifecycle:
+    timeout-per-shutdown-phase: 55s # 배포로 멈출 때 처리 중인 요청을 기다리는 시간. deploy.sh의 docker stop -t 60보다 짧게 둔다
   jpa:
     hibernate:
       ddl-auto: validate # 스키마는 Flyway로만 변경하고, Hibernate는 엔티티와 테이블이 맞는지 검증만 한다
@@ -19,6 +21,15 @@ spring:
       mail.smtp.connectiontimeout: 5000
       mail.smtp.timeout: 5000
       mail.smtp.writetimeout: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health # 배포 상태 확인용 health만 연다
+  health:
+    mail:
+      enabled: false # Gmail 연결이 잠깐 느려도 앱이 DOWN으로 보여 배포가 되돌려지지 않게 메일 검사는 뺀다
 
 jwt:
   secret: ${JWT_SECRET} # 서버에서는 환경 변수로만 받는다. 32바이트(영문 32자) 이상
