@@ -168,6 +168,16 @@ public class CompanyService {
 	}
 
 	/**
+	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 맨 앞에서 부른다. 회원의 업체를 삭제 표시해 목록·상세·관심 목록에서 뺀다.
+	 * 업체가 없으면 넘어간다. 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면 같이 취소된다.
+	 */
+	@Transactional
+	public void deleteForWithdrawal(Long memberId) {
+		companyRepository.findForUpdateByMemberIdAndDeletedAtIsNull(memberId)
+			.ifPresent(company -> company.delete(LocalDateTime.now()));
+	}
+
+	/**
 	 * 받은 값으로 전체를 바꾼다. 목록은 기존 행을 지우고 다시 넣는다.
 	 * 업체 행을 잠그고 시작한다. 잠그지 않으면 동시에 온 두 수정의 기본 정보와 목록이 섞이거나 목록이 두 번 들어간다.
 	 */
