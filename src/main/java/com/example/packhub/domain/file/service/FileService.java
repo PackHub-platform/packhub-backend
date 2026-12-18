@@ -9,12 +9,14 @@ import com.example.packhub.domain.file.repository.FileRepository;
 import com.example.packhub.global.config.S3Properties;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.Collection;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -84,6 +86,22 @@ public class FileService {
 		return s3Presigner.presignGetObject(presign -> presign
 				.signatureDuration(s3Properties.viewUrlExpiry())
 				.getObjectRequest(get -> get.bucket(s3Properties.bucket()).key(storageKey)))
+			.url().toString();
+	}
+
+	/**
+	 * 첨부파일을 원래 이름으로 내려받는 URL (공지 첨부 등). 조회용 URL은 브라우저가 파일을 바로 열고 저장 키 이름으로
+	 * 저장하므로, 응답 헤더 Content-Disposition을 attachment + 원래 이름으로 바꾸도록 서명에 넣는다.
+	 */
+	public String downloadUrl(String storageKey, String originalName) {
+		String disposition = ContentDisposition.attachment()
+			.filename(originalName, StandardCharsets.UTF_8)
+			.build()
+			.toString();
+		return s3Presigner.presignGetObject(presign -> presign
+				.signatureDuration(s3Properties.viewUrlExpiry())
+				.getObjectRequest(get -> get.bucket(s3Properties.bucket()).key(storageKey)
+					.responseContentDisposition(disposition)))
 			.url().toString();
 	}
 
