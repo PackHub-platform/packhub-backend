@@ -65,6 +65,10 @@ public enum ErrorCode {
 	BUSINESS_VERIFICATION_NOT_FOUND(HttpStatus.NOT_FOUND, "사업자 인증 신청 내역이 없습니다."),
 	BUSINESS_NOT_VERIFIED(HttpStatus.FORBIDDEN, "사업자 인증을 완료한 뒤 이용할 수 있습니다."),
 
+	// 문의
+	INQUIRY_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 문의입니다."),
+	PRIVACY_AGREEMENT_REQUIRED(HttpStatus.BAD_REQUEST, "개인정보 수집·이용 내용을 확인해 주세요."),
+
 	// 게시글
 	POST_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 게시글입니다."),
 	POST_ALREADY_CLOSED(HttpStatus.CONFLICT, "마감된 게시글은 수정할 수 없습니다."),

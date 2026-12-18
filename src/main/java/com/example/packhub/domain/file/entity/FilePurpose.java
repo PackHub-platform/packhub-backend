@@ -22,6 +22,7 @@ public enum FilePurpose {
 	COMPANY_CERTIFICATION("company-certification", Kind.IMAGE),
 	POST_IMAGE("post-image", Kind.IMAGE),
 	BUSINESS_CERTIFICATE("business-certificate", Kind.DOCUMENT),
+	INQUIRY_ATTACHMENT("inquiry-attachment", Kind.DOCUMENT),
 	POST_DOCUMENT("post-document", Kind.DOCUMENT);
 
 	private static final long MB = 1024 * 1024;
