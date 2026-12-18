@@ -24,6 +24,9 @@ import org.hibernate.annotations.DynamicUpdate;
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Member extends BaseTimeEntity {
 
+	/** 탈퇴한 회원의 이름 자리에 남기는 값. 채팅 상대 이름 등에 그대로 보인다 */
+	public static final String WITHDRAWN_NAME = "탈퇴한 회원";
+
 	@Id
 	@GeneratedValue(strategy = GenerationType.IDENTITY)
 	private Long memberId;
@@ -101,5 +104,18 @@ public class Member extends BaseTimeEntity {
 	/** 프로필 설정(10-4)에서 이름을 바꾼다. 게시글 연락처·채팅 상대 이름도 이 값을 쓴다 */
 	public void changeName(String name) {
 		this.name = name;
+	}
+
+	/**
+	 * 회원 탈퇴(10-6). 행은 남기고(결제·신고 기록이 가리키므로) 상태를 WITHDRAWN으로 바꾼다.
+	 * 이름·휴대폰·이메일은 지워서 가리고, 이메일·휴대폰 UNIQUE에 걸리지 않게 회원마다 다른 값으로 바꾼다
+	 * (같은 이메일·번호로 바로 다시 가입할 수 있다).
+	 */
+	public void withdraw(LocalDateTime now) {
+		this.status = MemberStatus.WITHDRAWN;
+		this.withdrawnAt = now;
+		this.name = WITHDRAWN_NAME;
+		this.email = "withdrawn_" + memberId + "@withdrawn.packhub";
+		this.phone = "withdrawn_" + memberId;
 	}
 }

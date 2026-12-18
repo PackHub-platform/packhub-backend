@@ -46,12 +46,16 @@ public class ChatMessageService {
 	private final FileUsageValidator fileUsageValidator;
 
 	/**
-	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT).
+	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT). 상대가 탈퇴했으면 409 CHAT_OPPONENT_LEFT.
 	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내도 내 읽음 위치는 옮기지 않는다
 	 * (그사이 상대가 보낸, 아직 받지 않은 메시지가 읽음으로 바뀌지 않게).
 	 */
 	public ChatMessageResponse send(Long memberId, Long chatRoomId, ChatMessageSendRequest request) {
 		chatRoomService.getParticipant(chatRoomId, memberId);
+		if (chatParticipantRepository.findByChatRoomId(chatRoomId).stream()
+			.anyMatch(participant -> participant.getLeftAt() != null)) {
+			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
+		}
 		String content = request.trimmedContent();
 		if ((content == null) == (request.fileId() == null)) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
