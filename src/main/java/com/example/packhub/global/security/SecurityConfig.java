@@ -50,7 +50,8 @@ public class SecurityConfig {
 		"/api/v1/trade-conditions/**",
 		"/api/v1/trades/**",
 		"/api/v1/job-conditions/**",
-		"/api/v1/jobs/**"
+		"/api/v1/jobs/**",
+		"/api/v1/notices/**"
 	};
 
 	private final JwtAuthenticationEntryPoint authenticationEntryPoint;

@@ -71,6 +71,9 @@ public enum ErrorCode {
 	INVALID_POST_STATUS_TRANSITION(HttpStatus.CONFLICT, "이미 그 상태인 게시글입니다."),
 	INVALID_POST_VISIBILITY_TRANSITION(HttpStatus.CONFLICT, "이미 그 노출 상태인 게시글입니다."),
 
+	// 공지
+	NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 공지입니다."),
+
 	// 파일
 	INVALID_FILE_TYPE(HttpStatus.BAD_REQUEST, "허용되지 않는 파일 형식입니다."),
 	FILE_TOO_LARGE(HttpStatus.BAD_REQUEST, "파일 크기가 허용 범위를 벗어났습니다."),
