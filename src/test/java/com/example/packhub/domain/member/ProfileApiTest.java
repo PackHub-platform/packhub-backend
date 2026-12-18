@@ -1,5 +1,6 @@
 package com.example.packhub.domain.member;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -15,7 +16,13 @@ import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.repository.MemberProfileRepository;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.global.security.jwt.JwtProvider;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -164,6 +171,26 @@ class ProfileApiTest {
 		save(member, "{\"name\": \"김건형\", \"nickname\": \"" + "가".repeat(31) + "\"}")
 			.andExpect(status().isBadRequest());
 		profile(member).andExpect(jsonPath("$.data.name").value("김건형"));
+	}
+
+	@Test
+	void 처음_저장을_동시에_두_번_보내도_둘_다_성공하고_행은_하나다() throws Exception {
+		ExecutorService pool = Executors.newFixedThreadPool(2);
+		CountDownLatch start = new CountDownLatch(1);
+		List<Future<Integer>> results = new ArrayList<>();
+		for (String nickname : List.of("첫번째", "두번째")) {
+			results.add(pool.submit(() -> {
+				start.await();
+				return save(member, "{\"name\": \"김건형\", \"nickname\": \"" + nickname + "\"}")
+					.andReturn().getResponse().getStatus();
+			}));
+		}
+		start.countDown();
+		for (Future<Integer> result : results) {
+			assertThat(result.get()).isEqualTo(200);
+		}
+		pool.shutdown();
+		assertThat(memberProfileRepository.count()).isEqualTo(1);
 	}
 
 	@Test

@@ -37,7 +37,7 @@ public class ProfileService {
 	}
 
 	/**
-	 * 화면의 모든 칸으로 바꾼다. 처음 저장하면 프로필 행을 만든다.
+	 * 화면의 모든 칸으로 바꾼다. 처음 저장하면 프로필 행을 만든다 (동시에 두 번 보내도 행은 하나).
 	 * 사진은 내가 profile-image 용도로 올린 파일만 된다 (남의 파일 403, 다른 용도 400, 없는 파일 404).
 	 */
 	@Transactional
@@ -47,8 +47,8 @@ public class ProfileService {
 			fileUsageValidator.validate(memberId, FilePurpose.PROFILE_IMAGE, List.of(request.profileImageFileId()));
 		}
 		member.changeName(request.name().strip());
-		MemberProfile profile = memberProfileRepository.findById(memberId)
-			.orElseGet(() -> memberProfileRepository.save(MemberProfile.create(memberId)));
+		memberProfileRepository.insertIfAbsent(memberId);
+		MemberProfile profile = memberProfileRepository.findForUpdateByMemberId(memberId).orElseThrow();
 		profile.update(request.trimmedNickname(), request.profileImageFileId(), request.trimmedRegion(),
 			Boolean.TRUE.equals(request.isNamePublic()), Boolean.TRUE.equals(request.isRegionPublic()));
 		return ProfileResponse.of(member, profile, findImage(profile));

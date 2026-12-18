@@ -10,6 +10,7 @@ import lombok.NoArgsConstructor;
 
 /**
  * 회원 프로필 (10-4). 회원과 1:1이고, 처음 저장할 때 행이 생긴다 (행이 없으면 모두 비어 있고 비공개로 본다).
+ * 행은 MemberProfileRepository.insertIfAbsent로만 만든다 (동시 첫 저장 대비).
  * 이름은 Member에 있고 여기에는 없다.
  */
 @Entity
@@ -37,11 +38,6 @@ public class MemberProfile extends BaseTimeEntity {
 	@Column(nullable = false)
 	private boolean isRegionPublic;
 
-	public static MemberProfile create(Long memberId) {
-		MemberProfile profile = new MemberProfile();
-		profile.memberId = memberId;
-		return profile;
-	}
 
 	/** 보낸 값으로 모두 바꾼다 (비운 칸은 지운다) */
 	public void update(String nickname, Long profileImageFileId, String region, boolean isNamePublic,
