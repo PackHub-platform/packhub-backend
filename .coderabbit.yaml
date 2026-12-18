@@ -7,5 +7,6 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
-    base_branches:
-      - main
+    base_branches: # 기본 브랜치(dev)는 자동 포함. main(dev → main 배포 PR)은 리뷰하지 않는다
+      - "chore/.*" # 다른 작업 브랜치 위에 쌓아 올린 PR도 자동 리뷰
+      - "feat/.*"
