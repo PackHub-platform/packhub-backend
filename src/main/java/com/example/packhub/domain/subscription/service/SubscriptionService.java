@@ -132,19 +132,49 @@ public class SubscriptionService {
 
 	/**
 	 * 결제 승인: 빌링키 발급 → 카드(빌링키) 저장 → 첫 결제 승인 → 이용권 저장.
-	 * 같은 회원의 승인은 한 번에 하나씩 처리한다. 회원 행을 잠근 채로 토스를 호출하므로, 다른 주문을 동시에 승인해도
-	 * 뒤의 요청은 앞의 승인이 끝난 뒤 "이용 중 아님" 검사에서 걸린다 (이중 결제 방지).
+	 * 두 단계로 나눠 각각 커밋한다.
+	 * 1. 빌링키를 발급받아 카드를 저장하고, 주문을 결과 확인 필요(UNCONFIRMED)로 바꾼다.
+	 * 2. 결제하고 결과에 따라 이용권 생성 / 실패 / 확인 필요로 남긴다.
+	 * 결제 도중 예상 밖 오류가 나거나 서버가 꺼져도 주문이 UNCONFIRMED로 남아 있어, 결제 확인 스케줄러(reconcile)가
+	 * 토스에 조회해 확정한다. 한 트랜잭션이면 토스는 결제했는데 주문·카드 기록이 롤백되어 사라질 수 있다.
+	 * 같은 회원의 승인은 한 번에 하나씩 처리한다 (두 단계 모두 회원 행을 잠근다). 1단계가 끝나면 주문이 UNCONFIRMED라,
+	 * 다른 주문을 동시에 승인해도 뒤의 요청은 "확인 중인 결제 있음"이나 "이용 중" 검사에서 걸린다 (이중 결제 방지).
 	 * READ_COMMITTED인 이유: MySQL 기본(REPEATABLE READ)에서는 잠금을 기다린 뒤에도 트랜잭션 처음에 본 데이터를 계속 봐서,
-	 * 앞의 승인이 저장한 이용권이 보이지 않는다.
-	 * 토스에서 실패하면 주문을 FAILED로 남기고(롤백하지 않음) 400 PAYMENT_FAILED를 준다.
+	 * 앞의 승인이 저장한 주문·이용권이 보이지 않는다.
+	 * 토스에서 실패하면 주문을 FAILED로 남기고 400 PAYMENT_FAILED를 준다.
 	 * 승인 결과를 모르면 주문을 UNCONFIRMED로, 카드(빌링키)도 그대로 남기고 503 PAYMENT_RESULT_UNKNOWN을 준다.
-	 * 실제로 결제됐을 수 있기 때문이다. 스케줄러가 다시 조회해 확정한다 (reconcile).
 	 *
 	 * @param testCode 프론트가 보낸 TossPayments-Test-Code. 설정(packhub.toss.test-code-enabled)이 켜진 서버에서만 결제 승인에 붙인다
 	 */
-	@Transactional(noRollbackFor = {PaymentFailedException.class, PaymentResultUnknownException.class},
-		isolation = Isolation.READ_COMMITTED)
+	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	public ConfirmResponse confirm(Long memberId, ConfirmRequest request, String testCode) {
+		TransactionTemplate transaction = readCommittedTransaction();
+		String billingFailure = transaction.execute(status -> prepareConfirm(memberId, request));
+		if (billingFailure != null) {
+			throw new PaymentFailedException(billingFailure);
+		}
+		ConfirmOutcome outcome;
+		try {
+			outcome = transaction.execute(status -> approveOrder(request.orderNo(), testCodeEnabled ? testCode : null));
+		} catch (RuntimeException e) {
+			// 주문은 1단계에서 UNCONFIRMED로 커밋했으므로 결제 확인 스케줄러가 확정한다
+			log.error("결제 승인 도중 오류가 났다. 결제 확인 스케줄러가 다시 조회한다: orderNo={}", request.orderNo(), e);
+			throw new PaymentResultUnknownException();
+		}
+		if (outcome.response() != null) {
+			return outcome.response();
+		}
+		if (outcome.failureReason() != null) {
+			throw new PaymentFailedException(outcome.failureReason());
+		}
+		throw new PaymentResultUnknownException();
+	}
+
+	/**
+	 * 결제 승인 1단계: 검사 → 빌링키 발급 → 카드 저장 → 주문을 UNCONFIRMED로. 빌링키 발급에 실패하면 주문을 FAILED로 바꾸고
+	 * 실패 사유를 돌려준다 (이 트랜잭션은 커밋된다). 성공하면 null.
+	 */
+	private String prepareConfirm(Long memberId, ConfirmRequest request) {
 		companyMemberValidator.validate(memberId);
 		businessVerificationService.validateApproved(memberId);
 		memberRepository.findForUpdateByMemberId(memberId);
@@ -161,16 +191,68 @@ public class SubscriptionService {
 		validateNoSubscriptionInUse(memberId);
 		validateNoUnconfirmedPayment(memberId);
 		// 결제 요청 때 만들었으므로 항상 있다. 이 기능 배포 전에 만든 주문이면 없을 수 있어 새로 결제하게 한다
-		String customerKey = memberRepository.findCustomerKey(memberId)
-			.orElseThrow(() -> fail(order, "결제 정보를 찾을 수 없습니다. 처음부터 다시 결제해 주세요."));
+		Optional<String> customerKey = memberRepository.findCustomerKey(memberId);
+		if (customerKey.isEmpty()) {
+			return failOrder(order, "결제 정보를 찾을 수 없습니다. 처음부터 다시 결제해 주세요.");
+		}
 
-		TossBilling billing = issueBillingKey(order, request.authKey(), customerKey);
+		TossBilling billing;
+		try {
+			billing = tossPaymentsClient.issueBillingKey(request.authKey(), customerKey.get());
+		} catch (TossPaymentsException e) {
+			// 결과를 모르는 경우(타임아웃)도 실패로 본다. 빌링키가 발급됐더라도 결제 전이라 돈은 나가지 않는다
+			return failOrder(order, e.getMessage());
+		}
 		PaymentMethod method = paymentMethodRepository.save(registerCard(memberId, billing));
 		order.attachPaymentMethod(method);
-		TossPayment approved = approve(order, method, billing.billingKey(), customerKey,
-			testCodeEnabled ? testCode : null);
-		completeOrder(order, method, approved);
-		return ConfirmResponse.from(order);
+		order.markUnconfirmed();
+		return null;
+	}
+
+	/**
+	 * 결제 승인 2단계: 1단계에서 저장한 카드로 결제한다. 금액은 프론트가 보낸 값이 아니라 저장된 주문 금액이다.
+	 * 결제되면 이용권을 만들고, 거절되면 주문을 FAILED로 바꾸고 이번에 받은 빌링키를 지운다. 결과를 모르면 그대로 둔다.
+	 */
+	private ConfirmOutcome approveOrder(String orderNo, String testCode) {
+		Long memberId = paymentRepository.findMemberIdByOrderNo(orderNo).orElseThrow();
+		memberRepository.findForUpdateByMemberId(memberId);
+		Payment order = paymentRepository.findForUpdateByOrderNo(orderNo).orElseThrow();
+		if (!order.isUnconfirmed()) {
+			// 그사이 결제 확인 스케줄러가 확정했다
+			return order.getStatus() == PaymentStatus.PAID
+				? ConfirmOutcome.paid(ConfirmResponse.from(order))
+				: ConfirmOutcome.failed(order.getFailureReason());
+		}
+		PaymentMethod method = paymentMethodRepository.findById(order.getPaymentMethodId()).orElseThrow();
+		String billingKey = billingKeyEncryptor.decrypt(method.getPgBillingKey());
+		String customerKey = memberRepository.findCustomerKey(memberId).orElseThrow();
+
+		TossCheck result = charge(order, billingKey, customerKey, testCode);
+		if (result.isPaid()) {
+			completeOrder(order, method, result.paid());
+			return ConfirmOutcome.paid(ConfirmResponse.from(order));
+		}
+		if (result.isFailed()) {
+			discardCard(method, billingKey);
+			return ConfirmOutcome.failed(failOrder(order, result.failureReason()));
+		}
+		return ConfirmOutcome.unknown();
+	}
+
+	/** 결제 승인 2단계 결과. response가 있으면 결제됨, failureReason이 있으면 실패, 둘 다 없으면 모름 */
+	private record ConfirmOutcome(ConfirmResponse response, String failureReason) {
+
+		static ConfirmOutcome paid(ConfirmResponse response) {
+			return new ConfirmOutcome(response, null);
+		}
+
+		static ConfirmOutcome failed(String reason) {
+			return new ConfirmOutcome(null, Objects.requireNonNullElse(reason, NOT_APPROVED_MESSAGE));
+		}
+
+		static ConfirmOutcome unknown() {
+			return new ConfirmOutcome(null, null);
+		}
 	}
 
 	/**
@@ -502,34 +584,6 @@ public class SubscriptionService {
 		});
 	}
 
-	private TossBilling issueBillingKey(Payment order, String authKey, String customerKey) {
-		try {
-			return tossPaymentsClient.issueBillingKey(authKey, customerKey);
-		} catch (TossPaymentsException e) {
-			// 결과를 모르는 경우(타임아웃)도 실패로 본다. 빌링키가 발급됐더라도 결제 전이라 돈은 나가지 않는다
-			throw fail(order, e.getMessage());
-		}
-	}
-
-	/**
-	 * 빌링키로 첫 결제를 승인한다. 금액은 프론트가 보낸 값이 아니라 저장된 주문 금액이다.
-	 * 토스가 거절하면 실패로 끝내고, 이번에 받은 빌링키는 쓸 일이 없으므로 지운다.
-	 * 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해 확정하고, 그래도 모르면 UNCONFIRMED로 남긴다.
-	 */
-	private TossPayment approve(Payment order, PaymentMethod method, String billingKey, String customerKey,
-		String testCode) {
-		TossCheck result = charge(order, billingKey, customerKey, testCode);
-		if (result.isPaid()) {
-			return result.paid();
-		}
-		if (result.isFailed()) {
-			discardCard(method, billingKey);
-			throw fail(order, result.failureReason());
-		}
-		order.markUnconfirmed();
-		throw new PaymentResultUnknownException();
-	}
-
 	/**
 	 * 빌링키로 주문 금액을 결제하고 결과를 정한다 (첫 결제·정기결제 공용). 카드나 주문 상태는 바꾸지 않는다.
 	 * 토스가 거절하면 결제 안 됨, 타임아웃·토스 서버 오류로 결과를 모르면 주문번호로 결제를 조회해 정한다.
@@ -634,9 +688,10 @@ public class SubscriptionService {
 		}
 	}
 
-	private PaymentFailedException fail(Payment order, String reason) {
+	/** 주문을 실패로 바꾸고 사유를 돌려준다 */
+	private static String failOrder(Payment order, String reason) {
 		order.fail(reason);
-		return new PaymentFailedException(reason);
+		return reason;
 	}
 
 	/** 카드 정보는 빌링키 발급 응답에서 가져온다. 결제 승인 전에 저장해야 결과를 모를 때도 빌링키를 남길 수 있다 */

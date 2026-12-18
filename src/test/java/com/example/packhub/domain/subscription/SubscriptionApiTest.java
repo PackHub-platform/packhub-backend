@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.willAnswer;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.times;
@@ -298,6 +299,29 @@ class SubscriptionApiTest {
 		confirm(company, second)
 			.andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_ALREADY_ACTIVE"));
+	}
+
+	@Test
+	void 결제_승인_도중_예상_밖_오류가_나도_주문과_카드가_남아_결제_확인에서_이용권을_만든다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		// 토스는 결제했지만 응답을 처리하다 TossPaymentsException이 아닌 오류가 난 경우 (응답 형식 오류, 서버 중단 등)
+		willThrow(new IllegalStateException("응답을 읽지 못했다"))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+
+		confirm(company, orderNo)
+			.andExpect(status().isServiceUnavailable())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_UNKNOWN"));
+
+		Payment unconfirmed = findPayment(orderNo);
+		assertThat(unconfirmed.getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED); // 결제 전에 커밋해 둔 주문
+		assertThat(unconfirmed.getPaymentMethodId()).isNotNull();                 // 카드(빌링키)도 남아 있다
+		assertThat(subscriptionRepository.count()).isZero();
+
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo)).willReturn(Optional.of(donePayment(orderNo, 29000L)));
+		subscriptionService.reconcile(orderNo);
+
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.PAID);
+		assertThat(subscriptionRepository.count()).isEqualTo(1);
 	}
 
 	@Test
