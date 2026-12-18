@@ -40,6 +40,7 @@ import com.example.packhub.domain.member.service.CompanyMemberValidator;
 import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -164,6 +165,16 @@ public class CompanyService {
 	public CompanyDetailResponse getMine(Long memberId) {
 		companyMemberValidator.validate(memberId);
 		return toDetail(findMine(memberId), memberId);
+	}
+
+	/**
+	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 맨 앞에서 부른다. 회원의 업체를 삭제 표시해 목록·상세·관심 목록에서 뺀다.
+	 * 업체가 없으면 넘어간다. 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면 같이 취소된다.
+	 */
+	@Transactional
+	public void deleteForWithdrawal(Long memberId) {
+		companyRepository.findForUpdateByMemberIdAndDeletedAtIsNull(memberId)
+			.ifPresent(company -> company.delete(LocalDateTime.now()));
 	}
 
 	/**
