@@ -47,7 +47,7 @@ public class SubscriptionController {
 
 	@Operation(summary = "이용권 결제 요청 (11-2)",
 		description = "결제 대기(PENDING) 주문을 저장하고 주문번호·금액과 토스 카드 등록창에 쓸 customerKey를 돌려준다. "
-			+ "결과를 확인하고 있는 결제(UNCONFIRMED)가 있으면 409 PAYMENT_RESULT_PENDING.")
+			+ "결과를 확인하고 있는 결제(UNCONFIRMED)가 있으면 409 PAYMENT_RESULT_PENDING. 탈퇴한 회원은 403 MEMBER_WITHDRAWN.")
 	@PostMapping
 	public ApiResponse<OrderResponse> createOrder(@CurrentMember Long memberId,
 		@Valid @RequestBody OrderRequest request) {
@@ -59,7 +59,7 @@ public class SubscriptionController {
 			+ "실패하면 주문은 FAILED로 남고 400 PAYMENT_FAILED(메시지는 토스 안내 문구)를 준다. "
 			+ "승인 결과를 확인하지 못하면 주문은 UNCONFIRMED로 남고 503 PAYMENT_RESULT_UNKNOWN을 준다. "
 			+ "이때는 결제 상세(GET /payments/{orderNo})로 상태를 확인한다. 서버도 1분마다 다시 확인해 PAID·FAILED로 확정한다. "
-			+ "결과를 확인하고 있는 결제가 있으면 409 PAYMENT_RESULT_PENDING. "
+			+ "결과를 확인하고 있는 결제가 있으면 409 PAYMENT_RESULT_PENDING. 탈퇴한 회원은 403 MEMBER_WITHDRAWN. "
 			+ "결제 요청 후 30분이 지난 주문은 400 ORDER_EXPIRED (처음부터 다시 결제).")
 	@PostMapping("/confirm")
 	public ApiResponse<ConfirmResponse> confirm(@CurrentMember Long memberId,

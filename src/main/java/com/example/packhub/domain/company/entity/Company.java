@@ -121,7 +121,7 @@ public class Company extends BaseTimeEntity {
 		this.visibility = CompanyVisibility.HIDDEN;
 	}
 
-	/** 신고 처리(15-5)로 삭제 표시만 한다. 되돌리는 기능은 없다 */
+	/** 신고 처리(15-5)나 회원 탈퇴(10-6)로 삭제 표시만 한다. 되돌리는 기능은 없다 */
 	public void delete(LocalDateTime now) {
 		this.deletedAt = now;
 	}
