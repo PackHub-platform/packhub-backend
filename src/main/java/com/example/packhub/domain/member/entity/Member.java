@@ -86,4 +86,9 @@ public class Member extends BaseTimeEntity {
 	public void recordLogin(LocalDateTime loggedInAt) {
 		this.lastLoginAt = loggedInAt;
 	}
+
+	/** 프로필 설정(10-4)에서 이름을 바꾼다. 게시글 연락처·채팅 상대 이름도 이 값을 쓴다 */
+	public void changeName(String name) {
+		this.name = name;
+	}
 }
