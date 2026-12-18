@@ -96,6 +96,7 @@ public enum ErrorCode {
 	CHAT_ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 채팅방입니다."),
 	CHAT_WITH_SELF_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "내 글이나 내 업체에는 채팅을 시작할 수 없습니다."),
 	CHAT_ROOM_CONFLICT(HttpStatus.CONFLICT, "같은 채팅방을 동시에 만들고 있습니다. 다시 시도해 주세요."),
+	CHAT_OPPONENT_LEFT(HttpStatus.CONFLICT, "상대가 탈퇴해 메시지를 보낼 수 없습니다."),
 
 	// 공지
 	NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 공지입니다."),
