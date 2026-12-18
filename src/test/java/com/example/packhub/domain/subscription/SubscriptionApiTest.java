@@ -51,6 +51,7 @@ import com.example.packhub.global.toss.dto.TossBilling;
 import com.example.packhub.global.toss.dto.TossCard;
 import com.example.packhub.global.toss.dto.TossPayment;
 import com.jayway.jsonpath.JsonPath;
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
@@ -61,10 +62,12 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.io.ClassPathResource;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
@@ -72,6 +75,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
@@ -119,7 +123,8 @@ class SubscriptionApiTest {
 	@Autowired
 	private PaymentMethodRepository paymentMethodRepository;
 
-	@Autowired
+	/** 실제 암호화를 쓰고, 카드 변경 롤백 테스트에서만 오류를 내게 한다 */
+	@MockitoSpyBean
 	private BillingKeyEncryptor billingKeyEncryptor;
 
 	@Autowired
@@ -1279,6 +1284,89 @@ class SubscriptionApiTest {
 		PaymentMethod newMethod = paymentMethodRepository.findById(
 			subscriptionRepository.findAll().get(0).getPaymentMethodId()).orElseThrow();
 		assertThat(newMethod.getCardBrand()).isEqualTo("신한카드");
+	}
+
+	@Test
+	void 예전_빌링키는_카드_변경이_커밋된_뒤에_지운다() throws Exception {
+		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo(order(company, BASIC, "MONTHLY", true))).andExpect(status().isOk());
+		givenNewCard(customerKey);
+		// 토스에서 지우는 순간 DB에 커밋된 카드를 본다. 요청 스레드의 트랜잭션을 피하려고 다른 스레드에서 읽는다
+		AtomicReference<Long> committedMethodId = new AtomicReference<>();
+		willAnswer(invocation -> {
+			committedMethodId.set(CompletableFuture.supplyAsync(() -> jdbcTemplate.queryForObject(
+				"SELECT paymentMethodId FROM Subscription", Long.class)).get(10, TimeUnit.SECONDS));
+			return null;
+		}).given(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+
+		changePaymentMethod(company, NEW_AUTH_KEY).andExpect(status().isOk());
+
+		assertThat(committedMethodId.get()).isEqualTo(subscriptionRepository.findAll().get(0).getPaymentMethodId());
+	}
+
+	@Test
+	void 카드_변경이_롤백되면_새_빌링키를_지우고_예전_카드는_그대로다() throws Exception {
+		String customerKey = customerKey(order(company, BASIC, "MONTHLY", true));
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true));
+		confirm(company, orderNo).andExpect(status().isOk());
+		Long oldMethodId = findPayment(orderNo).getPaymentMethodId();
+		givenNewCard(customerKey);
+		willThrow(new IllegalStateException("예상 밖 오류")).given(billingKeyEncryptor).decrypt(anyString());
+
+		changePaymentMethod(company, NEW_AUTH_KEY).andExpect(status().isInternalServerError());
+
+		verify(tossPaymentsClient).deleteBillingKey(NEW_BILLING_KEY);
+		verify(tossPaymentsClient, never()).deleteBillingKey(BILLING_KEY);
+		assertThat(subscriptionRepository.findAll().get(0).getPaymentMethodId()).isEqualTo(oldMethodId);
+		assertThat(paymentMethodRepository.findById(oldMethodId).orElseThrow().getDeletedAt()).isNull();
+		assertThat(paymentMethodRepository.count()).isEqualTo(1);
+	}
+
+	@Test
+	void 정기결제_결과를_확인하는_동안에는_해지_플랜_변경_카드_변경을_할_수_없다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		givenNewCard(memberRepository.findCustomerKey(company).orElseThrow());
+		dueOn(subscriptionId, LocalDate.now());
+		willThrow(TossPaymentsException.noResponse("결제사 응답이 없습니다.", null))
+			.given(tossPaymentsClient).approveBilling(anyString(), anyString(), anyLong(), anyString(), anyString(), any());
+		given(tossPaymentsClient.findPaymentByOrderId(anyString())).willReturn(Optional.empty());
+		runRenewal();
+		String orderNo = renewalOrders(subscriptionId).get(0).getOrderNo();
+
+		for (ResultActions result : List.of(cancellation(company, true), changePlan(company, BOOST),
+			changePaymentMethod(company, NEW_AUTH_KEY))) {
+			result.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+		}
+		Subscription unchanged = findSubscription(subscriptionId);
+		assertThat(unchanged.isAutoRenew()).isTrue();
+		assertThat(unchanged.getPendingPlanId()).isNull();
+		verify(tossPaymentsClient, never()).issueBillingKey(eq(NEW_AUTH_KEY), anyString());
+
+		given(tossPaymentsClient.findPaymentByOrderId(orderNo))
+			.willReturn(Optional.of(donePayment(orderNo, 29000L)));
+		subscriptionService.reconcile(orderNo);
+		cancellation(company, true).andExpect(status().isOk()); // 결과가 정해지면 다시 할 수 있다
+	}
+
+	@Test
+	void 마이그레이션은_종료일이_지난_ACTIVE_이용권만_만료해_정기결제_대상에서_뺀다() throws Exception {
+		Long ended = subscriptionRepository.save(Subscription.startPaid(company, BASIC, BillingCycle.MONTHLY,
+			LocalDate.now().minusMonths(2), null)).getSubscriptionId(); // 11-10 전에 끝나 ACTIVE로 남은 이용권
+		Long current = subscriptionRepository.save(Subscription.startPaid(otherCompany, BASIC, BillingCycle.MONTHLY,
+			LocalDate.now(), null)).getSubscriptionId();
+		assertThat(subscriptionService.findSubscriptionIdsDueForRenewal()).containsExactly(ended);
+
+		jdbcTemplate.execute(new ClassPathResource("db/migration/V20261218_2000__expire_ended_subscriptions.sql")
+			.getContentAsString(StandardCharsets.UTF_8));
+
+		Subscription expired = findSubscription(ended);
+		assertThat(expired.getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		assertThat(expired.isAutoRenew()).isFalse();
+		assertThat(expired.getNextBillingDate()).isNull();
+		assertThat(findSubscription(current).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(subscriptionService.findSubscriptionIdsDueForRenewal()).isEmpty();
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isFalse();
 	}
 
 	@Test

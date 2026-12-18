@@ -20,6 +20,16 @@ public class SubscriptionRenewalScheduler {
 
 	@Scheduled(cron = "0 0 10 * * *", zone = "Asia/Seoul")
 	public void run() {
+		// 만료 단계에서 대상 조회가 실패해도 정기결제는 한다 (그날 결제가 통째로 빠지지 않게)
+		try {
+			expireEnded();
+		} catch (RuntimeException e) {
+			log.error("만료할 이용권을 찾다 오류가 났다", e);
+		}
+		renewDue();
+	}
+
+	private void expireEnded() {
 		for (Long subscriptionId : subscriptionService.findSubscriptionIdsToExpire()) {
 			try {
 				subscriptionService.expireIfEnded(subscriptionId);
@@ -27,6 +37,9 @@ public class SubscriptionRenewalScheduler {
 				log.error("이용권을 만료하다 오류가 났다: subscriptionId={}", subscriptionId, e);
 			}
 		}
+	}
+
+	private void renewDue() {
 		for (Long subscriptionId : subscriptionService.findSubscriptionIdsDueForRenewal()) {
 			try {
 				subscriptionService.renew(subscriptionId);

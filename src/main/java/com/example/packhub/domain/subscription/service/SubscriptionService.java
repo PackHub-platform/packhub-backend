@@ -52,6 +52,8 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -462,7 +464,7 @@ public class SubscriptionService {
 	 * 결제는 하지 않는다. 예전 카드는 소프트 삭제하고 토스의 예전 빌링키도 지운다.
 	 * 결제 승인과 같은 이유로 회원 행을 잠그고 READ_COMMITTED로 실행한다. 동시에 두 번 바꿔도 뒤의 요청이 앞의 요청이
 	 * 연결한 카드를 보고 지우므로, 쓰지 않는 카드가 남지 않는다.
-	 * 예전 빌링키는 마지막에 지운다. 지운 뒤 커밋이 실패하면 이용권이 지워진 빌링키를 가리키게 되지만, 드문 경우라 따로 막지 않는다.
+	 * 토스의 예전 빌링키는 커밋한 뒤에 지운다(discardCard). 커밋이 실패하면 예전 카드를 그대로 쓰고, 새로 발급한 빌링키를 지운다.
 	 */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public PaymentMethodSummary changePaymentMethod(Long memberId, PaymentMethodChangeRequest request) {
@@ -477,6 +479,7 @@ public class SubscriptionService {
 			// 결과를 모르는 경우(타임아웃)도 실패로 본다. 결제하지 않으므로 돈은 나가지 않는다
 			throw new BusinessException(ErrorCode.CARD_REGISTRATION_FAILED, e.getMessage());
 		}
+		deleteBillingKeyIfRolledBack(billing.billingKey());
 		PaymentMethod newMethod = paymentMethodRepository.save(registerCard(memberId, billing));
 		PaymentMethod oldMethod = findPaymentMethod(subscription.getPaymentMethodId());
 		subscription.changePaymentMethod(newMethod.getPaymentMethodId());
@@ -529,10 +532,16 @@ public class SubscriptionService {
 			.orElse(null);
 	}
 
-	/** 기업회원 확인 → 회원 행 잠금 → 이용 중인 이용권 조회. 이용권을 바꾸는 기능(해지·카드 변경)이 맨 앞에서 부른다 */
+	/**
+	 * 기업회원 확인 → 회원 행 잠금 → 결과 확인 중인 결제 없음 확인 → 이용 중인 이용권 조회.
+	 * 이용권을 바꾸는 기능(해지·해지 취소·플랜 변경·카드 변경)이 맨 앞에서 부른다.
+	 * 정기결제는 주문을 저장(UNCONFIRMED)한 뒤 결제하므로, 그 사이나 결과를 모르는 동안 바꾸면 이미 만든 주문과 어긋난다
+	 * (해지했는데 결제됨, 바꾸기 전 플랜·카드로 결제됨). 그래서 결과가 정해질 때까지 409 PAYMENT_RESULT_PENDING으로 막는다.
+	 */
 	private Subscription lockSubscriptionInUse(Long memberId) {
 		companyMemberValidator.validate(memberId);
 		memberRepository.findForUpdateByMemberId(memberId);
+		validateNoUnconfirmedPayment(memberId);
 		return subscriptionRepository.findInUse(memberId, LocalDate.now())
 			.orElseThrow(() -> new BusinessException(ErrorCode.SUBSCRIPTION_NOT_FOUND));
 	}
@@ -644,10 +653,34 @@ public class SubscriptionService {
 		order.complete(subscription, method, approved.paymentKey(), approved.receiptUrl(), paidAt);
 	}
 
-	/** 결제되지 않은 주문의 카드: 토스의 빌링키를 지우고 카드는 소프트 삭제한다 */
+	/**
+	 * 더 쓰지 않는 카드: 카드는 소프트 삭제하고, 토스의 빌링키는 DB 커밋 뒤에 지운다.
+	 * 커밋 전에 지웠다가 커밋이 실패하면 DB에 남은 카드가 지워진 빌링키를 가리키게 되어 다음 결제가 실패한다.
+	 */
 	private void discardCard(PaymentMethod method, String billingKey) {
-		deleteBillingKeyQuietly(billingKey);
 		method.delete();
+		if (!TransactionSynchronizationManager.isSynchronizationActive()) {
+			deleteBillingKeyQuietly(billingKey);
+			return;
+		}
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCommit() {
+				deleteBillingKeyQuietly(billingKey);
+			}
+		});
+	}
+
+	/** 새로 발급한 빌링키를 저장하기 전에 부른다. 저장하지 못하고 롤백되면 쓸 곳이 없으므로 토스에서 지운다 */
+	private void deleteBillingKeyIfRolledBack(String billingKey) {
+		TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+			@Override
+			public void afterCompletion(int status) {
+				if (status == STATUS_ROLLED_BACK) {
+					deleteBillingKeyQuietly(billingKey);
+				}
+			}
+		});
 	}
 
 	private void validateNoUnconfirmedPayment(Long memberId) {
