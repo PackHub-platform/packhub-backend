@@ -42,6 +42,13 @@ public enum ErrorCode {
 	// 약관
 	TERMS_NOT_FOUND(HttpStatus.NOT_FOUND, "해당 약관을 찾을 수 없습니다."),
 
+	// 신고
+	REPORT_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 신고입니다."),
+	REPORT_ALREADY_SUBMITTED(HttpStatus.CONFLICT, "이미 신고한 대상입니다. 처리 결과를 기다려 주세요."),
+	REPORT_ALREADY_HANDLED(HttpStatus.CONFLICT, "이미 처리된 신고입니다."),
+	CANNOT_REPORT_OWN(HttpStatus.BAD_REQUEST, "본인의 글이나 업체는 신고할 수 없습니다."),
+	INVALID_REPORT_ACTION(HttpStatus.BAD_REQUEST, "채팅방 신고는 정상으로만 처리할 수 있습니다. 필요하면 회원 관리에서 정지해 주세요."),
+
 	// 이용권·결제
 	COMPANY_MEMBER_REQUIRED(HttpStatus.FORBIDDEN, "기업회원만 이용할 수 있습니다."),
 	PLAN_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 플랜입니다."),

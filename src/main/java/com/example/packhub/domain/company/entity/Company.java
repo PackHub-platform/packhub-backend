@@ -116,6 +116,20 @@ public class Company extends BaseTimeEntity {
 		this.visibility = CompanyVisibility.VISIBLE;
 	}
 
+	/** 신고 처리(15-5)로 숨긴다. 목록·상세에서 안 보이고, 주인의 내 업체 조회에는 보인다 */
+	public void hide() {
+		this.visibility = CompanyVisibility.HIDDEN;
+	}
+
+	/** 신고 처리(15-5)로 삭제 표시만 한다. 되돌리는 기능은 없다 */
+	public void delete(LocalDateTime now) {
+		this.deletedAt = now;
+	}
+
+	public boolean isDeleted() {
+		return deletedAt != null;
+	}
+
 	/** 정보 수정. 소유 회원·조회수·노출 상태는 바꾸지 않는다 */
 	public void update(String name, String industry, String products, String businessHours,
 		String contactPhone, String address, String addressDetail, BigDecimal latitude, BigDecimal longitude,

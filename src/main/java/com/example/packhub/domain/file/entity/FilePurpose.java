@@ -19,6 +19,7 @@ public enum FilePurpose {
 	COMPANY_IMAGE("company-image", Kind.IMAGE),
 	COMPANY_PORTFOLIO("company-portfolio", Kind.DOCUMENT),
 	COMPANY_EQUIPMENT("company-equipment", Kind.IMAGE),
+	REPORT_EVIDENCE("report-evidence", Kind.DOCUMENT),
 	COMPANY_CERTIFICATION("company-certification", Kind.IMAGE),
 	POST_IMAGE("post-image", Kind.IMAGE),
 	BUSINESS_CERTIFICATE("business-certificate", Kind.DOCUMENT),
