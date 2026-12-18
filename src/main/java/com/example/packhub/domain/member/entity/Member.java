@@ -12,9 +12,15 @@ import java.time.LocalDateTime;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
+/**
+ * 회원. 저장할 때 바뀐 칸만 UPDATE한다(@DynamicUpdate). 행 전체를 쓰면 로그인·프로필 저장·비밀번호 변경·관리자 정지·결제가
+ * 동시에 일어날 때 늦게 끝난 요청이 다른 요청이 바꾼 칸(상태·비밀번호·customerKey)을 예전 값으로 되돌린다.
+ */
 @Entity
 @Getter
+@DynamicUpdate
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Member extends BaseTimeEntity {
 
