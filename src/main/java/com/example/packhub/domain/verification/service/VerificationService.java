@@ -43,7 +43,11 @@ public class VerificationService {
 	private final MemberRepository memberRepository;
 	private final VerificationCodeSender sender;
 
-	/** 로컬·개발 서버에서만 true. 발송 응답에 인증번호를 같이 넣는다 */
+	/**
+	 * 로컬·개발 서버에서만 true. 발송 응답에 인증번호를 같이 넣는다.
+	 * 비밀번호 재설정은 켜져 있어도 넣지 않는다. 넣으면 공개된 dev 서버에서 이메일만 알면 남의 비밀번호를 바꿀 수 있다
+	 * (재설정은 메일이 실제로 간다)
+	 */
 	@Value("${packhub.verification.expose-code:false}")
 	private boolean exposeCode;
 
@@ -75,7 +79,7 @@ public class VerificationService {
 			VerificationCode.issue(channel, target, purpose, hash(code), now.plusMinutes(EXPIRES_MINUTES)));
 		sender.send(channel, target, code, purpose);
 		return new VerificationSendResponse(target, saved.getExpiresAt(), now.plusSeconds(RESEND_SECONDS),
-			exposeCode ? code : null);
+			exposeCode && purpose != VerificationPurpose.RESET_PASSWORD ? code : null);
 	}
 
 	/**
@@ -134,6 +138,8 @@ public class VerificationService {
 			.filter(found -> found.isResetTokenUsable(now, RESET_TOKEN_VALID_MINUTES))
 			.orElseThrow(() -> new BusinessException(ErrorCode.INVALID_PASSWORD_RESET_TOKEN));
 		verified.consume(now);
+		// 같은 이메일로 먼저 받아 둔 다른 재설정 토큰도 함께 못 쓰게 한다 (인증을 두 번 했을 때)
+		verificationCodeRepository.consumeOtherResetTokens(verified.getTarget(), now);
 		return verified.getTarget();
 	}
 

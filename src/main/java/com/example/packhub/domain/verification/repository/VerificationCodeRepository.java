@@ -4,9 +4,11 @@ import com.example.packhub.domain.verification.entity.VerificationChannel;
 import com.example.packhub.domain.verification.entity.VerificationCode;
 import com.example.packhub.domain.verification.entity.VerificationPurpose;
 import jakarta.persistence.LockModeType;
+import java.time.LocalDateTime;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -37,4 +39,15 @@ public interface VerificationCodeRepository extends JpaRepository<VerificationCo
 	/** 비밀번호 재설정: 토큰 해시로 찾는다. 같은 토큰으로 동시에 두 번 바꾸지 못하게 행을 잠근다 */
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	Optional<VerificationCode> findForUpdateByResetTokenHash(String resetTokenHash);
+
+	/** 비밀번호를 바꿨을 때 이 이메일의 아직 쓰지 않은 재설정 토큰을 모두 쓴 것으로 바꾼다 */
+	@Modifying
+	@Query("""
+		UPDATE VerificationCode v SET v.consumedAt = :now
+		WHERE v.channel = com.example.packhub.domain.verification.entity.VerificationChannel.EMAIL
+		  AND v.target = :email
+		  AND v.purpose = com.example.packhub.domain.verification.entity.VerificationPurpose.RESET_PASSWORD
+		  AND v.resetTokenHash IS NOT NULL AND v.consumedAt IS NULL
+		""")
+	int consumeOtherResetTokens(@Param("email") String email, @Param("now") LocalDateTime now);
 }

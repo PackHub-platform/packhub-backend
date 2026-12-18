@@ -1,6 +1,9 @@
 package com.example.packhub.domain.member;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.verify;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -11,11 +14,15 @@ import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.member.repository.RefreshTokenRepository;
+import com.example.packhub.domain.verification.entity.VerificationChannel;
+import com.example.packhub.domain.verification.entity.VerificationPurpose;
 import com.example.packhub.domain.verification.repository.VerificationCodeRepository;
+import com.example.packhub.domain.verification.service.VerificationCodeSender;
 import com.jayway.jsonpath.JsonPath;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -23,11 +30,13 @@ import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * 아이디 찾기·비밀번호 재설정 (2-2). 테스트는 local 프로필이라 발송 응답에 인증번호(code)가 들어온다.
+ * 아이디 찾기·비밀번호 재설정 (2-2). 테스트는 local 프로필이라 아이디 찾기는 발송 응답에 인증번호(code)가 들어온다.
+ * 비밀번호 재설정은 응답에 넣지 않으므로, 실제로 보내는 곳(VerificationCodeSender)에 넘긴 번호를 붙잡아 쓴다.
  */
 @SpringBootTest
 @AutoConfigureMockMvc
@@ -56,6 +65,9 @@ class AccountRecoveryApiTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@MockitoSpyBean
+	private VerificationCodeSender sender;
 
 	@BeforeEach
 	void setUp() {
@@ -144,8 +156,20 @@ class AccountRecoveryApiTest {
 	}
 
 	@Test
+	void 인증을_두_번_해서_받은_토큰은_비밀번호를_바꾸면_둘_다_못_쓴다() throws Exception {
+		String first = issueResetToken();
+		jdbcTemplate.update("UPDATE VerificationCode SET createdAt = DATE_SUB(createdAt, INTERVAL 2 MINUTE)");
+		String second = issueResetToken();
+
+		reset(second, NEW_PASSWORD, NEW_PASSWORD).andExpect(status().isOk());
+		reset(first, "another789#", "another789#")
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_PASSWORD_RESET_TOKEN"));
+	}
+
+	@Test
 	void 인증_응답에는_변경할_계정과_10분_뒤_만료_시각이_있다() throws Exception {
-		String code = sendAndGetCode("/api/v1/auth/password-reset/email-verifications", "email", EMAIL);
+		String code = sendResetAndCaptureCode();
 
 		confirm("/api/v1/auth/password-reset/email-verifications/confirm", "email", EMAIL, code)
 			.andExpect(status().isOk())
@@ -199,10 +223,22 @@ class AccountRecoveryApiTest {
 	// ---------- 도우미 ----------
 
 	private String issueResetToken() throws Exception {
-		String code = sendAndGetCode("/api/v1/auth/password-reset/email-verifications", "email", EMAIL);
+		String code = sendResetAndCaptureCode();
 		return JsonPath.read(confirm("/api/v1/auth/password-reset/email-verifications/confirm", "email", EMAIL, code)
 			.andExpect(status().isOk())
 			.andReturn().getResponse().getContentAsString(), "$.data.resetToken");
+	}
+
+	private String sendResetAndCaptureCode() throws Exception {
+		mockMvc.perform(post("/api/v1/auth/password-reset/email-verifications").contentType(MediaType.APPLICATION_JSON)
+				.content("{\"email\": \"" + EMAIL + "\"}"))
+			.andExpect(status().isOk())
+			// 재설정 인증번호는 dev·local에서도 응답에 넣지 않는다
+			.andExpect(jsonPath("$.data.code").doesNotExist());
+		ArgumentCaptor<String> code = ArgumentCaptor.forClass(String.class);
+		verify(sender, atLeastOnce()).send(eq(VerificationChannel.EMAIL), eq(EMAIL), code.capture(),
+			eq(VerificationPurpose.RESET_PASSWORD));
+		return code.getValue();
 	}
 
 	private String sendAndGetCode(String path, String field, String target) throws Exception {
