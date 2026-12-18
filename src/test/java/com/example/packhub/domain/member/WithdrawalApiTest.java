@@ -7,9 +7,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.packhub.TestcontainersConfiguration;
+import com.example.packhub.domain.chat.dto.ChatRoomReference;
 import com.example.packhub.domain.chat.repository.ChatMessageRepository;
 import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
 import com.example.packhub.domain.chat.repository.ChatRoomRepository;
+import com.example.packhub.domain.chat.service.ChatModerationService;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.member.entity.Member;
@@ -83,6 +85,9 @@ class WithdrawalApiTest {
 
 	@Autowired
 	private PaymentRepository paymentRepository;
+
+	@Autowired
+	private ChatModerationService chatModerationService;
 
 	@Autowired
 	private PlanRepository planRepository;
@@ -188,6 +193,20 @@ class WithdrawalApiTest {
 		mockMvc.perform(get("/api/v1/chat-rooms/{id}/messages", roomId)
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + leaverAccess))
 			.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void 채팅방을_신고한_사람이_탈퇴해도_관리자는_그_신고의_상대를_찾을_수_있다() throws Exception {
+		String otherAccess = accessToken("stay@test.com");
+		Number roomId = JsonPath.read(mockMvc.perform(post("/api/v1/chat-rooms")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + otherAccess).contentType(MediaType.APPLICATION_JSON)
+				.content("{\"postId\": " + postId + "}"))
+			.andReturn().getResponse().getContentAsString(), "$.data.chatRoomId");
+		// 탈퇴하는 쪽(leaver)이 상대(other)를 신고했다고 보고, 신고자가 탈퇴한 뒤에 관리자가 다시 확인한다
+		withdraw(accessToken(EMAIL), PASSWORD).andExpect(status().isOk());
+
+		ChatRoomReference target = chatModerationService.getReportTarget(roomId.longValue(), leaver);
+		assertThat(target.reportedMemberId()).isEqualTo(other);
 	}
 
 	@Test

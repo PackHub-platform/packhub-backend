@@ -52,10 +52,6 @@ public class ChatMessageService {
 	 */
 	public ChatMessageResponse send(Long memberId, Long chatRoomId, ChatMessageSendRequest request) {
 		chatRoomService.getParticipant(chatRoomId, memberId);
-		if (chatParticipantRepository.findByChatRoomId(chatRoomId).stream()
-			.anyMatch(participant -> participant.getLeftAt() != null)) {
-			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
-		}
 		String content = request.trimmedContent();
 		if ((content == null) == (request.fileId() == null)) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -76,6 +72,11 @@ public class ChatMessageService {
 		// 번호를 받기 전에 방을 잠가, 같은 방 메시지가 번호 순서대로 커밋되게 한다
 		ChatRoom room = chatRoomRepository.findForUpdate(chatRoomId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		// 탈퇴도 방을 잠그고 안내 메시지를 넣으므로, 잠근 뒤에 확인해야 "상대방이 탈퇴했습니다." 뒤에 메시지가 끼지 않는다
+		if (chatParticipantRepository.findByChatRoomId(chatRoomId).stream()
+			.anyMatch(participant -> participant.getLeftAt() != null)) {
+			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
+		}
 		ChatMessage saved = chatMessageRepository.saveAndFlush(message);
 		room.recordMessage(saved.getCreatedAt(), preview);
 		return ChatMessageResponse.of(saved, memberId, file == null ? null
