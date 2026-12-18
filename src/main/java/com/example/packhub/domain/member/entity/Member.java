@@ -79,6 +79,11 @@ public class Member extends BaseTimeEntity {
 	}
 
 	/** 관리자가 정지(SUSPENDED)하거나 해제(ACTIVE)한다. 바꿔도 되는 상태인지는 MemberModerationService가 검사한다 */
+	/** 비밀번호 재설정(2-2). 이미 암호화한 값을 받는다 */
+	public void changePassword(String encodedPassword) {
+		this.password = encodedPassword;
+	}
+
 	public void changeStatus(MemberStatus status) {
 		this.status = status;
 	}
