@@ -1,18 +1,51 @@
 spring:
   application:
     name: packhub
-  datasource:
-    url: jdbc:h2:~/packhub # Home 디렉터리에 저장되는 H2 파일 데이터베이스
-    driver-class-name: org.h2.Driver # H2 드라이버 클래스
-    username: sa # 기본 사용자 이름
-    password: # 기본 비밀번호
-  h2:
-    console:
-      enabled: true # H2 콘솔을 활성화합니다.
-      path: /h2-console # H2 콘솔의 접근 경로
+  profiles:
+    default: local # 프로필을 지정하지 않으면 local로 실행
+  lifecycle:
+    timeout-per-shutdown-phase: 55s # 배포로 멈출 때 처리 중인 요청을 기다리는 시간. deploy.sh의 docker stop -t 60보다 짧게 둔다
   jpa:
     hibernate:
-      ddl-auto: update # Hibernate의 DDL 자동 생성 전략 (update, create, create-drop 등)
-  sql:
-    init:
-      mode: always # 애플리케이션 시작 시 스크립트 초기화 (기본값: embedded)
+      ddl-auto: validate # 스키마는 Flyway로만 변경하고, Hibernate는 엔티티와 테이블이 맞는지 검증만 한다
+      naming:
+        physical-strategy: org.hibernate.boot.model.naming.PhysicalNamingStrategyStandardImpl # ERD의 테이블·컬럼 이름(PascalCase·camelCase)을 그대로 사용
+  mail: # 이메일 인증번호 발송 (Gmail SMTP). 계정이 비어 있으면 메일 대신 서버 로그로 출력한다
+    host: smtp.gmail.com
+    port: 587
+    username: ${MAIL_USERNAME:} # 발송용 Gmail 주소. 서버는 환경 변수, 로컬은 .env
+    password: ${MAIL_PASSWORD:} # Gmail 앱 비밀번호 (16자리). 저장소·노션·대화에 올리지 않는다
+    properties:
+      mail.smtp.auth: true
+      mail.smtp.starttls.enable: true
+      mail.smtp.connectiontimeout: 5000
+      mail.smtp.timeout: 5000
+      mail.smtp.writetimeout: 5000
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health # 배포 상태 확인용 health만 연다
+  health:
+    mail:
+      enabled: false # Gmail 연결이 잠깐 느려도 앱이 DOWN으로 보여 배포가 되돌려지지 않게 메일 검사는 뺀다
+
+jwt:
+  secret: ${JWT_SECRET} # 서버에서는 환경 변수로만 받는다. 32바이트(영문 32자) 이상
+  access-token-validity: 30m
+  refresh-token-validity: 14d
+
+packhub:
+  s3:
+    region: ap-northeast-2
+    upload-url-expiry: 5m # 업로드 URL(presigned PUT) 유효 시간
+    view-url-expiry: 1h # 조회 URL(presigned GET) 유효 시간
+  verification:
+    expose-code: false # true면 인증번호 발송 응답에 code를 넣는다. 로컬·개발 서버에서만 켠다
+  toss: # 토스페이먼츠 자동결제(빌링). "API 개별 연동 키"를 쓴다 (결제위젯 키 아님)
+    secret-key: ${TOSS_SECRET_KEY} # test_sk_* / live_sk_*. 서버 환경 변수로만 받는다. 저장소·프론트에 넣지 않는다
+    base-url: https://api.tosspayments.com # 테스트·라이브 같은 주소, 키로 구분한다
+    test-code-enabled: false # true면 결제 승인 요청의 TossPayments-Test-Code 헤더를 토스로 넘긴다(에러 재현). 로컬·개발 서버에서만 켠다
+  billing-key:
+    secret: ${BILLING_KEY_SECRET} # 빌링키 암호화 키(32바이트 Base64, `openssl rand -base64 32`). 나중에 AWS KMS로 옮길 수 있다

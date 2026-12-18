@@ -1,0 +1,26 @@
+spring:
+  config:
+    import: optional:file:.env[.properties] # 루트의 .env(git 제외)를 읽는다. 없어도 실행된다. 형식은 .env.example 참고
+  datasource:
+    url: jdbc:mysql://localhost:${MYSQL_PORT:3306}/packhub # compose.yaml의 로컬 MySQL
+    username: packhub
+    password: packhub # 로컬 전용 값
+
+jwt:
+  secret: local-only-jwt-secret-key-change-me-0123456789 # 로컬 전용 값. 서버에서는 JWT_SECRET 환경 변수를 쓴다
+
+packhub:
+  verification:
+    expose-code: true # 문자·메일 발송 전이라 프론트·시연이 응답으로 인증번호를 받는다
+  s3:
+    bucket: ${S3_BUCKET:test-bucket} # 실제 이름은 .env에. 공개 저장소라 계정 번호가 든 버킷 이름은 올리지 않는다
+    profile: packhub # ~/.aws/credentials의 [packhub] 열쇠를 쓴다. 서버(dev)에는 없어서 EC2 IAM 역할을 쓴다
+  toss:
+    secret-key: ${TOSS_SECRET_KEY:} # 토스 개발자센터의 테스트 시크릿 키를 .env에. 비워 두면 결제 승인만 실패한다
+    test-code-enabled: true # 결제 실패 화면을 확인할 수 있게 토스 에러 재현 헤더를 넘긴다 (라이브 키에서는 토스가 무시한다)
+  billing-key:
+    secret: ${BILLING_KEY_SECRET:bG9jYWwtb25seS1iaWxsaW5nLWtleS0wMTIzNDU2Nzg=} # 로컬 전용 값. 서버에서는 환경 변수를 쓴다
+  cors:
+    allowed-origins: # 프론트 로컬 개발 서버
+      - http://localhost:3000
+      - http://localhost:3002
