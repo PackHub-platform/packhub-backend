@@ -3,6 +3,7 @@ package com.example.packhub.domain.subscription.repository;
 import com.example.packhub.domain.subscription.entity.Payment;
 import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import jakarta.persistence.LockModeType;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.domain.Page;
@@ -35,6 +36,13 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 	boolean existsByOrderNoAndMemberIdAndStatus(String orderNo, Long memberId, PaymentStatus status);
 
 	boolean existsByMemberIdAndStatus(Long memberId, PaymentStatus status);
+
+	/** 이 이용권의 정기결제 주문이 since 뒤에 있는지 (같은 날 두 번 결제하지 않게) */
+	boolean existsBySubscriptionIdAndCreatedAtGreaterThanEqual(Long subscriptionId, LocalDateTime since);
+
+	/** 이 이용권의 정기결제 중 since 뒤에 실패한 횟수 (결제일부터 세면 재시도 횟수가 된다) */
+	long countBySubscriptionIdAndStatusAndCreatedAtGreaterThanEqual(Long subscriptionId, PaymentStatus status,
+		LocalDateTime since);
 
 	/** 결과를 다시 확인할 주문 (UNCONFIRMED) */
 	@Query("select p.orderNo from Payment p where p.status = :status order by p.paymentId")

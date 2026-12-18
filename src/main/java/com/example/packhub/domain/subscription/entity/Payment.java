@@ -88,6 +88,23 @@ public class Payment extends BaseTimeEntity {
 	}
 
 	/**
+	 * 정기결제 주문: 이용권과 카드를 처음부터 연결한다. 결제수단 요약도 이때 남겨, 실패한 결제도 어떤 카드였는지 보이게 한다.
+	 * 이용기간은 결제에 성공하면 complete에서 채운다.
+	 */
+	public static Payment renewal(String orderNo, Subscription subscription, Plan plan, PaymentMethod method) {
+		Payment payment = pending(orderNo, subscription.getMemberId(), plan, subscription.getBillingCycle());
+		payment.subscriptionId = subscription.getSubscriptionId();
+		payment.paymentMethodId = method.getPaymentMethodId();
+		payment.methodSummary = method.summary();
+		return payment;
+	}
+
+	/** 정기결제 주문인지 (첫 결제 주문은 결제에 성공해야 이용권이 생긴다) */
+	public boolean isRenewal() {
+		return subscriptionId != null;
+	}
+
+	/**
 	 * 결제 승인: 시작된 구독·이용기간과 결제 결과를 연결하고 결제 완료로 바꾼다.
 	 * 결제수단 요약은 이 시점 값을 남긴다(스냅샷). 나중에 카드를 바꿔도 이 결제의 표시는 바뀌지 않는다.
 	 *

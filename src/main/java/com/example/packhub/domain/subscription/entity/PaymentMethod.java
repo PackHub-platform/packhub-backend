@@ -69,10 +69,14 @@ public class PaymentMethod extends BaseTimeEntity {
 		return method;
 	}
 
-	/** 결제가 실패해 쓰지 않는 카드. 토스의 빌링키도 함께 지운다 (SubscriptionService) */
+	/** 쓰지 않는 카드 (결제 실패, 다른 카드로 변경). 토스의 빌링키도 함께 지운다 (SubscriptionService) */
 	public void delete() {
 		this.isPrimary = false;
 		this.deletedAt = LocalDateTime.now();
+	}
+
+	public boolean isDeleted() {
+		return deletedAt != null;
 	}
 
 	/** 결제 내역에 남길 결제수단 요약 (예: 현대카드 · 123*) */
