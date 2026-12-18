@@ -15,6 +15,7 @@ public enum FilePurpose {
 
 	PROFILE_IMAGE("profile-image", Kind.IMAGE),
 	COMPANY_LOGO("company-logo", Kind.IMAGE),
+	INQUIRY_ATTACHMENT("inquiry-attachment", Kind.DOCUMENT),
 	COMPANY_BACKGROUND("company-background", Kind.IMAGE),
 	COMPANY_IMAGE("company-image", Kind.IMAGE),
 	COMPANY_PORTFOLIO("company-portfolio", Kind.DOCUMENT),
