@@ -10,13 +10,17 @@ import java.time.LocalDateTime;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
 /**
  * 채팅방 참여자와 방별 설정. 한 방에 두 명(채팅을 시작한 회원, 글 작성자 또는 업체 주인)이다.
  * lastReadMessageId까지 읽은 것으로 보고 안 읽은 수·"읽음" 표시를 계산한다.
+ * 읽음 위치는 ChatParticipantRepository.readUpTo로만 바꾼다 (설정 덮어쓰기·위치 되돌림 방지).
+ * 설정을 바꿀 때는 바뀐 칸만 UPDATE한다(@DynamicUpdate). 행 전체를 쓰면 그사이 옮겨진 읽음 위치를 예전 값으로 되돌린다.
  */
 @Entity
 @Getter
+@DynamicUpdate
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class ChatParticipant extends BaseTimeEntity {
 
@@ -53,12 +57,6 @@ public class ChatParticipant extends BaseTimeEntity {
 		return participant;
 	}
 
-	/** 이 번호까지 읽음. 이미 더 뒤까지 읽었으면 그대로 둔다 (늦게 도착한 요청이 읽음을 되돌리지 않게) */
-	public void readUpTo(Long chatMessageId) {
-		if (chatMessageId != null && (lastReadMessageId == null || chatMessageId > lastReadMessageId)) {
-			this.lastReadMessageId = chatMessageId;
-		}
-	}
 
 	/** 보낸 값만 바꾼다. null이면 그 설정은 그대로 둔다 */
 	public void changeSettings(Boolean isInfoPublic, Boolean notificationEnabled) {

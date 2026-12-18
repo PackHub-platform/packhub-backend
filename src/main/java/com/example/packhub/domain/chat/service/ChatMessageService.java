@@ -8,6 +8,7 @@ import com.example.packhub.domain.chat.entity.ChatMessage;
 import com.example.packhub.domain.chat.entity.ChatParticipant;
 import com.example.packhub.domain.chat.entity.ChatRoom;
 import com.example.packhub.domain.chat.repository.ChatMessageRepository;
+import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
 import com.example.packhub.domain.chat.repository.ChatRoomRepository;
 import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.entity.FilePurpose;
@@ -39,16 +40,18 @@ public class ChatMessageService {
 
 	private final ChatRoomService chatRoomService;
 	private final ChatRoomRepository chatRoomRepository;
+	private final ChatParticipantRepository chatParticipantRepository;
 	private final ChatMessageRepository chatMessageRepository;
 	private final FileService fileService;
 	private final FileUsageValidator fileUsageValidator;
 
 	/**
 	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT).
-	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내면 내 읽음 위치도 이 메시지까지 옮긴다.
+	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내도 내 읽음 위치는 옮기지 않는다
+	 * (그사이 상대가 보낸, 아직 받지 않은 메시지가 읽음으로 바뀌지 않게).
 	 */
 	public ChatMessageResponse send(Long memberId, Long chatRoomId, ChatMessageSendRequest request) {
-		ChatParticipant me = chatRoomService.getParticipant(chatRoomId, memberId);
+		chatRoomService.getParticipant(chatRoomId, memberId);
 		String content = request.trimmedContent();
 		if ((content == null) == (request.fileId() == null)) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -66,11 +69,11 @@ public class ChatMessageService {
 			message = ChatMessage.file(chatRoomId, memberId, file.getFileId());
 			preview = "파일: " + file.getOriginalName();
 		}
-		ChatMessage saved = chatMessageRepository.save(message);
-		ChatRoom room = chatRoomRepository.findById(chatRoomId)
+		// 번호를 받기 전에 방을 잠가, 같은 방 메시지가 번호 순서대로 커밋되게 한다
+		ChatRoom room = chatRoomRepository.findForUpdate(chatRoomId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		ChatMessage saved = chatMessageRepository.saveAndFlush(message);
 		room.recordMessage(saved.getCreatedAt(), preview);
-		me.readUpTo(saved.getChatMessageId());
 		return ChatMessageResponse.of(saved, memberId, file == null ? null
 			: ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey())));
 	}
@@ -102,7 +105,8 @@ public class ChatMessageService {
 			Collections.reverse(messages);
 		}
 		if (!messages.isEmpty()) {
-			me.readUpTo(messages.get(messages.size() - 1).getChatMessageId());
+			chatParticipantRepository.readUpTo(me.getChatParticipantId(),
+				messages.get(messages.size() - 1).getChatMessageId());
 		}
 
 		Map<Long, ChatFileResponse> files = findFiles(messages);

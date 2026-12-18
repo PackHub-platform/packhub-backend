@@ -240,6 +240,37 @@ class ChatApiTest {
 	}
 
 	@Test
+	void 내가_보내도_아직_받지_않은_상대_메시지는_읽음이_되지_않는다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		Long ownerMessage = sentId(send(owner, roomId, "{\"content\": \"자료 보내 주세요.\"}"));
+		// 문의자는 아직 받아 가지 않은 채 더 뒤 번호의 메시지를 보낸다
+		send(inquirer, roomId, "{\"content\": \"네 확인할게요.\"}");
+
+		rooms(inquirer).andExpect(jsonPath("$.data.content[0].unreadCount").value(1));
+		mockMvc.perform(get("/api/v1/chat-rooms/{id}", roomId).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+			.andExpect(jsonPath("$.data.opponentLastReadMessageId").value(nullValue()));
+		assertThat(ownerMessage).isNotNull();
+	}
+
+	@Test
+	void 지난_메시지를_불러와도_읽음_위치가_뒤로_가지_않고_설정을_바꿔도_그대로다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		Long first = sentId(send(owner, roomId, "{\"content\": \"1\"}"));
+		Long last = sentId(send(owner, roomId, "{\"content\": \"2\"}"));
+
+		messages(inquirer, roomId, null);
+		mockMvc.perform(get("/api/v1/chat-rooms/{id}/messages", roomId).param("before", String.valueOf(last))
+			.header(HttpHeaders.AUTHORIZATION, bearer(inquirer)));
+		mockMvc.perform(patch("/api/v1/chat-rooms/{id}/settings", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(inquirer))
+			.contentType(MediaType.APPLICATION_JSON).content("{\"notificationEnabled\": false}"));
+
+		mockMvc.perform(get("/api/v1/chat-rooms/{id}", roomId).header(HttpHeaders.AUTHORIZATION, bearer(owner)))
+			.andExpect(jsonPath("$.data.opponentLastReadMessageId").value(last));
+		assertThat(first).isLessThan(last);
+	}
+
+	@Test
 	void after로_부르면_그_뒤에_온_새_메시지만_온다() throws Exception {
 		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
 		Long first = sentId(send(inquirer, roomId, "{\"content\": \"첫 메시지\"}"));

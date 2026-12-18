@@ -6,6 +6,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -16,6 +17,19 @@ public interface ChatParticipantRepository extends JpaRepository<ChatParticipant
 	List<ChatParticipant> findByChatRoomId(Long chatRoomId);
 
 	List<ChatParticipant> findByChatRoomIdIn(Collection<Long> chatRoomIds);
+
+	/**
+	 * 읽음 위치를 이 번호로 옮긴다. 이미 더 뒤까지 읽었으면 바꾸지 않는다.
+	 * DB에서 바로 비교·저장해서, 늦게 끝난 요청이 읽음 위치를 되돌리지 못한다.
+	 * 엔티티를 고쳐 저장하지 않으므로 같은 행의 설정(내 정보 공개 등)을 예전 값으로 덮어쓰지도 않는다.
+	 */
+	@Modifying(flushAutomatically = true)
+	@Query("""
+		UPDATE ChatParticipant p SET p.lastReadMessageId = :chatMessageId
+		WHERE p.chatParticipantId = :chatParticipantId
+		  AND (p.lastReadMessageId IS NULL OR p.lastReadMessageId < :chatMessageId)
+		""")
+	int readUpTo(@Param("chatParticipantId") Long chatParticipantId, @Param("chatMessageId") Long chatMessageId);
 
 	/** 상대 이름 대신 보여 줄 업체. 업체 표는 대철 담당이라 읽기만 한다 */
 	@Query("SELECT c FROM Company c WHERE c.memberId IN :memberIds AND c.deletedAt IS NULL")

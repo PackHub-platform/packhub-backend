@@ -103,6 +103,7 @@ public class ChatRoomController {
 	@Operation(summary = "메시지 보내기 (12-4)",
 		description = "글자는 content만(최대 1000자), 파일은 fileId만 보낸다. 둘 다 보내거나 둘 다 비우면 400 INVALID_INPUT이다. "
 			+ "파일은 먼저 purpose=CHAT_FILE로 올린다(PDF·JPG·PNG, 최대 10MB). 응답은 보낸 메시지이고, 폴링으로 받는 메시지와 모양이 같다. "
+			+ "응답 번호를 폴링의 after로 쓰지 않는다(그사이 상대가 보낸 메시지를 건너뛴다). 같은 메시지가 폴링으로 다시 오면 chatMessageId로 중복을 거른다. "
 			+ "웹소켓으로 바꾼 뒤에도 보내기는 이 API를 그대로 쓴다.")
 	@PostMapping("/{chatRoomId}/messages")
 	@ResponseStatus(HttpStatus.CREATED)
