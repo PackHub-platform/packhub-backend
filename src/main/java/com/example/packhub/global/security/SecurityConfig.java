@@ -51,7 +51,8 @@ public class SecurityConfig {
 		"/api/v1/trades/**",
 		"/api/v1/job-conditions/**",
 		"/api/v1/jobs/**",
-		"/api/v1/notices/**"
+		"/api/v1/notices/**",
+		"/actuator/health" // 배포 스크립트가 앱이 떴는지 확인한다. {"status":"UP"}만 내려준다
 	};
 
 	private final JwtAuthenticationEntryPoint authenticationEntryPoint;
