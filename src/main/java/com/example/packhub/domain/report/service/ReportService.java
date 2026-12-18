@@ -38,6 +38,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -68,9 +69,13 @@ public class ReportService {
 	 * 대상이 없거나 숨김·삭제됐으면 404 (POST_NOT_FOUND, COMPANY_NOT_FOUND), 본인 글·업체면 400 CANNOT_REPORT_OWN,
 	 * 같은 대상을 신고하고 처리 대기 중이면 409 REPORT_ALREADY_SUBMITTED.
 	 * 증빙자료는 본인이 REPORT_EVIDENCE 용도로 올린 파일만 받는다.
+	 * 같은 신고가 동시에 두 번 와도 한 건만 저장되도록 신고자 회원 행을 맨 먼저 잠근다. 잠금을 기다린 뒤에는 앞 요청이 저장한
+	 * 신고가 보여야 한다. 지금은 잠금이 첫 조회라 기본 격리 수준에서도 보이지만, 잠금 앞에 조회가 생기면 MySQL 기본
+	 * REPEATABLE READ에서는 그 시점의 데이터를 계속 봐서 놓치므로 결제와 같이 READ_COMMITTED로 실행한다.
 	 */
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ReportIdResponse submit(Long reporterId, ReportCreateRequest request) {
+		memberRepository.findForUpdateByMemberId(reporterId);
 		String snapshot = switch (request.targetType()) {
 			case POST -> {
 				PostReference post = postModerationService.getReportTarget(request.targetId());
@@ -187,7 +192,8 @@ public class ReportService {
 
 	/**
 	 * 채팅방은 지우거나 나가는 기능이 없어 신고자가 언제나 참여 중이므로 getReportTarget으로 상대를 다시 찾는다.
-	 * 나중에 채팅방 나가기가 생기면 신고당한 회원을 신고 시점에 따로 남겨야 한다.
+	 * 나중에 채팅방 나가기가 생기면 신고당한 회원을 신고 시점에 따로 남겨야 한다. 그러지 않으면 신고자가 나간 방은
+	 * 여기서 404가 나서, 관리자 상세뿐 아니라 처리(handle, 마지막에 응답을 만들며 여기를 부른다)까지 롤백된다.
 	 */
 	private ReportTargetResponse chatTarget(Report report) {
 		Long reportedMemberId = chatModerationService.getReportTarget(report.getTargetId(), report.getReporterId())

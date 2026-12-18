@@ -37,7 +37,10 @@ import com.example.packhub.global.security.jwt.JwtProvider;
 import com.jayway.jsonpath.JsonPath;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -347,6 +350,18 @@ class ReportApiTest {
 	}
 
 	@Test
+	void 같은_신고를_동시에_두_번_보내도_한_건만_저장된다() throws Exception {
+		String body = body("POST", postId, "FALSE_INFO", null);
+
+		CompletableFuture<Integer> first = CompletableFuture.supplyAsync(() -> submitStatus(body));
+		CompletableFuture<Integer> second = CompletableFuture.supplyAsync(() -> submitStatus(body));
+
+		assertThat(List.of(first.get(10, TimeUnit.SECONDS), second.get(10, TimeUnit.SECONDS)))
+			.containsExactlyInAnyOrder(201, 409);
+		assertThat(reportRepository.count()).isEqualTo(1);
+	}
+
+	@Test
 	void 내가_참여한_채팅방을_신고하면_상대가_신고_대상이_된다() throws Exception {
 		Long chatRoomId = saveCompanyChat(reporter);
 
@@ -410,6 +425,15 @@ class ReportApiTest {
 			.andExpect(status().isCreated())
 			.andReturn().getResponse().getContentAsString();
 		return ((Number) JsonPath.read(response, "$.data.reportId")).longValue();
+	}
+
+	/** 다른 스레드에서 신고할 때 쓴다 (CompletableFuture 안에서는 checked 예외를 던질 수 없다) */
+	private int submitStatus(String body) {
+		try {
+			return submit(reporter, body).andReturn().getResponse().getStatus();
+		} catch (Exception e) {
+			throw new IllegalStateException(e);
+		}
 	}
 
 	private ResultActions submit(Long memberId, String body) throws Exception {
