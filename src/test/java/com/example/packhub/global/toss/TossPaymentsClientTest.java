@@ -2,8 +2,6 @@ package com.example.packhub.global.toss;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.hamcrest.Matchers.emptyString;
-import static org.hamcrest.Matchers.not;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.content;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.header;
 import static org.springframework.test.web.client.match.MockRestRequestMatchers.headerDoesNotExist;
@@ -15,6 +13,9 @@ import static org.springframework.test.web.client.response.MockRestResponseCreat
 
 import com.example.packhub.global.toss.dto.TossBilling;
 import com.example.packhub.global.toss.dto.TossPayment;
+import java.io.PrintWriter;
+import java.io.StringWriter;
+import java.net.SocketTimeoutException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpHeaders;
@@ -29,6 +30,7 @@ class TossPaymentsClientTest {
 
 	private static final String BASE_URL = "https://api.tosspayments.com";
 	private static final String SECRET_KEY = "test_sk_dummy";
+	private static final String BILLING_KEY = "billing-key-secret-value";
 
 	private MockRestServiceServer server;
 	private TossPaymentsClient client;
@@ -71,10 +73,11 @@ class TossPaymentsClientTest {
 	}
 
 	@Test
-	void 자동결제_승인은_멱등키를_붙여_보내고_결제_결과를_읽는다() {
+	void 자동결제_승인은_주문번호를_멱등키로_보내고_결제_결과를_읽는다() {
 		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1"))
 			.andExpect(method(HttpMethod.POST))
-			.andExpect(header("Idempotency-Key", not(emptyString())))
+			.andExpect(header("Idempotency-Key", "PH-20261208-000001"))
+			.andExpect(headerDoesNotExist("TossPayments-Test-Code"))
 			.andExpect(content().json("""
 				{"customerKey":"customer-key-0123456789","amount":29000,"orderId":"PH-20261208-000001",
 				 "orderName":"PackHub Basic 월간 이용권"}
@@ -87,13 +90,27 @@ class TossPaymentsClientTest {
 				""", MediaType.APPLICATION_JSON));
 
 		TossPayment payment = client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권");
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null);
 
 		assertThat(payment.isDone()).isTrue();
 		assertThat(payment.paymentKey()).isEqualTo("pay_1");
 		assertThat(payment.totalAmount()).isEqualTo(29000L);
 		assertThat(payment.approvedAt()).isNotNull();
 		assertThat(payment.receiptUrl()).isEqualTo("https://dashboard.tosspayments.com/receipt");
+		server.verify();
+	}
+
+	@Test
+	void 테스트_코드를_주면_토스_에러_재현_헤더를_붙인다() {
+		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1"))
+			.andExpect(header("TossPayments-Test-Code", "REJECT_CARD_PAYMENT"))
+			.andRespond(withStatus(HttpStatus.FORBIDDEN).contentType(MediaType.APPLICATION_JSON).body("""
+				{"code":"REJECT_CARD_PAYMENT","message":"한도초과 혹은 잔액부족으로 결제에 실패했습니다."}
+				"""));
+
+		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", "REJECT_CARD_PAYMENT"))
+			.isInstanceOf(TossPaymentsException.class);
 		server.verify();
 	}
 
@@ -105,7 +122,7 @@ class TossPaymentsClientTest {
 				"""));
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
 				assertThat(e.getCode()).isEqualTo("REJECT_CARD_PAYMENT");
 				assertThat(e.getMessage()).isEqualTo("한도초과 혹은 잔액부족으로 결제에 실패했습니다.");
@@ -118,7 +135,7 @@ class TossPaymentsClientTest {
 		server.expect(requestTo(BASE_URL + "/v1/billing/billing-key-1")).andRespond(withServerError());
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> assertThat(e.isResultUnknown()).isTrue());
 	}
 
@@ -130,7 +147,7 @@ class TossPaymentsClientTest {
 				"""));
 
 		assertThatThrownBy(() -> client.approveBilling("billing-key-1", "customer-key-0123456789", 29000L,
-			"PH-20261208-000001", "PackHub Basic 월간 이용권"))
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
 			.isInstanceOfSatisfying(TossPaymentsException.class, e -> assertThat(e.isResultUnknown()).isTrue());
 	}
 
@@ -144,5 +161,47 @@ class TossPaymentsClientTest {
 				"""));
 
 		assertThat(client.findPaymentByOrderId("PH-20261208-000001")).isEmpty();
+	}
+
+	@Test
+	void 응답이_없으면_결과를_모르는_실패로_던지고_빌링키는_예외에_남지_않는다() {
+		server.expect(requestTo(BASE_URL + "/v1/billing/" + BILLING_KEY)).andRespond(request -> {
+			throw new SocketTimeoutException("Read timed out");
+		});
+
+		assertThatThrownBy(() -> client.approveBilling(BILLING_KEY, "customer-key-0123456789", 29000L,
+			"PH-20261208-000001", "PackHub Basic 월간 이용권", null))
+			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
+				assertThat(e.isResultUnknown()).isTrue();
+				assertThat(e.getCause()).isInstanceOf(SocketTimeoutException.class);
+				assertThat(fullTrace(e)).doesNotContain(BILLING_KEY);
+			});
+	}
+
+	@Test
+	void 토스_서버_오류와_거절도_빌링키는_예외에_남지_않는다() {
+		server.expect(requestTo(BASE_URL + "/v1/billing/" + BILLING_KEY)).andRespond(withServerError());
+		server.expect(requestTo(BASE_URL + "/v1/billing/" + BILLING_KEY))
+			.andRespond(withStatus(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON).body("""
+				{"code":"INVALID_REQUEST","message":"잘못된 요청입니다."}
+				"""));
+
+		assertThatThrownBy(() -> client.deleteBillingKey(BILLING_KEY))
+			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
+				assertThat(e.getHttpStatus()).isEqualTo(500);
+				assertThat(fullTrace(e)).doesNotContain(BILLING_KEY);
+			});
+		assertThatThrownBy(() -> client.deleteBillingKey(BILLING_KEY))
+			.isInstanceOfSatisfying(TossPaymentsException.class, e -> {
+				assertThat(e.getHttpStatus()).isEqualTo(400);
+				assertThat(fullTrace(e)).doesNotContain(BILLING_KEY);
+			});
+	}
+
+	/** 로그에 예외를 남길 때 찍히는 내용 (원인까지 포함한 스택 트레이스) */
+	private static String fullTrace(Throwable e) {
+		StringWriter out = new StringWriter();
+		e.printStackTrace(new PrintWriter(out));
+		return out.toString();
 	}
 }

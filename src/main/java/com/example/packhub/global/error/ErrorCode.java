@@ -49,7 +49,10 @@ public enum ErrorCode {
 	SUBSCRIPTION_ALREADY_ACTIVE(HttpStatus.CONFLICT, "이미 이용 중인 이용권이 있습니다."),
 	ORDER_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 주문입니다."),
 	ORDER_ALREADY_PROCESSED(HttpStatus.CONFLICT, "이미 처리된 주문입니다."),
+	ORDER_EXPIRED(HttpStatus.BAD_REQUEST, "결제 시간이 지났습니다. 처음부터 다시 결제해 주세요."),
 	PAYMENT_FAILED(HttpStatus.BAD_REQUEST, "결제에 실패했습니다."),
+	PAYMENT_RESULT_UNKNOWN(HttpStatus.SERVICE_UNAVAILABLE, "결제 결과를 확인하고 있습니다. 잠시 뒤 주문 상태를 확인해 주세요."),
+	PAYMENT_RESULT_PENDING(HttpStatus.CONFLICT, "결과를 확인하고 있는 결제가 있어 새로 결제할 수 없습니다. 잠시 뒤 다시 시도해 주세요."),
 
 	// 업체
 	SUBSCRIPTION_REQUIRED(HttpStatus.FORBIDDEN, "이용권을 결제한 뒤 이용할 수 있습니다."),
@@ -70,6 +73,11 @@ public enum ErrorCode {
 	POST_ALREADY_CLOSED(HttpStatus.CONFLICT, "마감된 게시글은 수정할 수 없습니다."),
 	INVALID_POST_STATUS_TRANSITION(HttpStatus.CONFLICT, "이미 그 상태인 게시글입니다."),
 	INVALID_POST_VISIBILITY_TRANSITION(HttpStatus.CONFLICT, "이미 그 노출 상태인 게시글입니다."),
+
+	// 채팅
+	CHAT_ROOM_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 채팅방입니다."),
+	CHAT_WITH_SELF_NOT_ALLOWED(HttpStatus.BAD_REQUEST, "내 글이나 내 업체에는 채팅을 시작할 수 없습니다."),
+	CHAT_ROOM_CONFLICT(HttpStatus.CONFLICT, "같은 채팅방을 동시에 만들고 있습니다. 다시 시도해 주세요."),
 
 	// 공지
 	NOTICE_NOT_FOUND(HttpStatus.NOT_FOUND, "존재하지 않는 공지입니다."),

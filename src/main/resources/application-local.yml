@@ -17,6 +17,7 @@ packhub:
     profile: packhub # ~/.aws/credentials의 [packhub] 열쇠를 쓴다. 서버(dev)에는 없어서 EC2 IAM 역할을 쓴다
   toss:
     secret-key: ${TOSS_SECRET_KEY:} # 토스 개발자센터의 테스트 시크릿 키를 .env에. 비워 두면 결제 승인만 실패한다
+    test-code-enabled: true # 결제 실패 화면을 확인할 수 있게 토스 에러 재현 헤더를 넘긴다 (라이브 키에서는 토스가 무시한다)
   billing-key:
     secret: ${BILLING_KEY_SECRET:bG9jYWwtb25seS1iaWxsaW5nLWtleS0wMTIzNDU2Nzg=} # 로컬 전용 값. 서버에서는 환경 변수를 쓴다
   cors:

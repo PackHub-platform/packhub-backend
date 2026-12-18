@@ -106,6 +106,16 @@ public class Payment extends BaseTimeEntity {
 		this.status = PaymentStatus.PAID;
 	}
 
+	/** 빌링키를 발급받은 카드를 연결한다. 승인 결과를 모를 때도 나중에 이 카드로 이용권을 만들거나 빌링키를 지울 수 있다. */
+	public void attachPaymentMethod(PaymentMethod method) {
+		this.paymentMethodId = method.getPaymentMethodId();
+	}
+
+	/** 승인 결과를 확인하지 못했다. 실제로 결제됐을 수 있어 실패로 두지 않고 다시 조회해 확정한다. */
+	public void markUnconfirmed() {
+		this.status = PaymentStatus.UNCONFIRMED;
+	}
+
 	/** 결제 실패: 사유를 남긴다. 실패한 주문은 다시 쓰지 않고, 다시 결제하려면 새 주문을 만든다. */
 	public void fail(String reason) {
 		this.failureReason = reason != null && reason.length() > FAILURE_REASON_LENGTH
@@ -115,5 +125,9 @@ public class Payment extends BaseTimeEntity {
 
 	public boolean isPending() {
 		return status == PaymentStatus.PENDING;
+	}
+
+	public boolean isUnconfirmed() {
+		return status == PaymentStatus.UNCONFIRMED;
 	}
 }
