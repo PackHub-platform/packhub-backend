@@ -47,7 +47,7 @@ jobs:
           docker push --all-tags "$IMAGE"
 
       - name: 서버에 배포
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5 (SSH 개인키를 받는 외부 액션이라 커밋으로 고정)
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}

@@ -35,9 +35,9 @@ docker pull "$IMAGE:$NEW_TAG"
 # 컨테이너는 항상 하나만 띄운다 (결제 스케줄러가 두 번 돌지 않게). 처리 중인 요청은 최대 60초 기다린다
 docker stop -t 60 "$NAME" 2> /dev/null || true
 docker rm "$NAME" 2> /dev/null || true
-start "$NEW_TAG"
 
-if healthy; then
+# 시작이 실패해도(포트 충돌 등) 스크립트를 끝내지 않고 아래 되돌리기로 간다
+if start "$NEW_TAG" && healthy; then
   echo "$NEW_TAG" > "$CURRENT_FILE"
   docker image prune -af --filter "until=168h" > /dev/null # 7일 지난 안 쓰는 이미지 정리 (필요하면 GHCR에서 다시 받는다)
   echo "배포 완료: $NEW_TAG"
