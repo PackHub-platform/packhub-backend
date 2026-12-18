@@ -12,9 +12,15 @@ import java.time.LocalDateTime;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
+import org.hibernate.annotations.DynamicUpdate;
 
+/**
+ * 회원. 저장할 때 바뀐 칸만 UPDATE한다(@DynamicUpdate). 행 전체를 쓰면 로그인·프로필 저장·비밀번호 변경·관리자 정지·결제가
+ * 동시에 일어날 때 늦게 끝난 요청이 다른 요청이 바꾼 칸(상태·비밀번호·customerKey)을 예전 값으로 되돌린다.
+ */
 @Entity
 @Getter
+@DynamicUpdate
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
 public class Member extends BaseTimeEntity {
 
@@ -78,6 +84,11 @@ public class Member extends BaseTimeEntity {
 		return member;
 	}
 
+	/** 비밀번호를 바꾼다 (비밀번호 재설정 2-2, 비밀번호 변경 10-5). 이미 암호화한 값을 받는다 */
+	public void changePassword(String encodedPassword) {
+		this.password = encodedPassword;
+	}
+
 	/** 관리자가 정지(SUSPENDED)하거나 해제(ACTIVE)한다. 바꿔도 되는 상태인지는 MemberModerationService가 검사한다 */
 	public void changeStatus(MemberStatus status) {
 		this.status = status;
@@ -85,5 +96,10 @@ public class Member extends BaseTimeEntity {
 
 	public void recordLogin(LocalDateTime loggedInAt) {
 		this.lastLoginAt = loggedInAt;
+	}
+
+	/** 프로필 설정(10-4)에서 이름을 바꾼다. 게시글 연락처·채팅 상대 이름도 이 값을 쓴다 */
+	public void changeName(String name) {
+		this.name = name;
 	}
 }
