@@ -16,6 +16,12 @@ public interface ChatParticipantRepository extends JpaRepository<ChatParticipant
 
 	List<ChatParticipant> findByChatRoomId(Long chatRoomId);
 
+	/** 신고 확인용: 지금 참여 중인지와 상관없이 이 방에 참여했던 기록 (탈퇴로 나간 신고자 포함) */
+	boolean existsByChatRoomIdAndMemberId(Long chatRoomId, Long memberId);
+
+	/** 회원 탈퇴: 이 회원이 아직 참여 중인 방들 */
+	List<ChatParticipant> findByMemberIdAndLeftAtIsNull(Long memberId);
+
 	List<ChatParticipant> findByChatRoomIdIn(Collection<Long> chatRoomIds);
 
 	/**

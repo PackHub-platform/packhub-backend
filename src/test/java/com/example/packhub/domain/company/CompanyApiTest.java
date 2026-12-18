@@ -30,6 +30,7 @@ import com.example.packhub.domain.company.repository.CompanyImageRepository;
 import com.example.packhub.domain.company.repository.CompanyProductionConditionRepository;
 import com.example.packhub.domain.company.repository.CompanyRegionRepository;
 import com.example.packhub.domain.company.repository.CompanyRepository;
+import com.example.packhub.domain.company.service.CompanyService;
 import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.filter.entity.ProductionCondition;
 import com.example.packhub.domain.file.entity.FilePurpose;
@@ -150,6 +151,9 @@ class CompanyApiTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private CompanyService companyService;
 
 	/** saveCompany로 만드는 회원의 이메일·전화번호가 겹치지 않게 하는 번호 */
 	private int memberSequence;
@@ -601,6 +605,22 @@ class CompanyApiTest {
 		mockMvc.perform(get("/api/v1/companies/{companyId}", companyId))
 			.andExpect(status().isNotFound())
 			.andExpect(jsonPath("$.error.code").value("COMPANY_NOT_FOUND"));
+	}
+
+	@Test
+	void 회원_탈퇴로_업체를_삭제하면_목록과_상세에서_빠지고_업체가_없는_회원은_넘어간다() throws Exception {
+		long companyId = saveCompany("탈퇴 업체", "연포장", "파우치", SUB_CATEGORY, "2010-01-01", 10);
+		Long owner = companyRepository.findById(companyId).orElseThrow().getMemberId();
+
+		companyService.deleteForWithdrawal(owner);
+		companyService.deleteForWithdrawal(general);
+
+		assertThat(companyRepository.findById(companyId).orElseThrow().isDeleted()).isTrue();
+		mockMvc.perform(get("/api/v1/companies/{companyId}", companyId))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("COMPANY_NOT_FOUND"));
+		mockMvc.perform(get("/api/v1/companies"))
+			.andExpect(jsonPath("$.data.totalElements").value(0));
 	}
 
 	@Test

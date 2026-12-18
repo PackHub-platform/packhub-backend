@@ -23,12 +23,15 @@ public class ChatModerationService {
 	private final ChatParticipantRepository chatParticipantRepository;
 
 	/**
-	 * 신고자가 참여한 채팅방인지 확인하고, 신고당하는 상대를 돌려준다 (Report.targetType = CHAT_ROOM).
-	 * 없는 방이거나 신고자가 참여하지 않은 방이면 404 CHAT_ROOM_NOT_FOUND.
+	 * 신고자가 참여했던 채팅방인지 확인하고, 신고당하는 상대를 돌려준다 (Report.targetType = CHAT_ROOM).
+	 * 신고할 때와 관리자가 신고를 열고 처리할 때 모두 부른다. 그래서 신고자가 지금 방에 있는지(leftAt)는 보지 않는다.
+	 * 신고자가 탈퇴해 방을 떠나도 그 신고는 관리자가 계속 처리할 수 있어야 하기 때문이다.
+	 * 없는 방이거나 신고자가 참여한 적 없는 방이면 404 CHAT_ROOM_NOT_FOUND.
 	 */
 	public ChatRoomReference getReportTarget(Long chatRoomId, Long reporterId) {
-		chatParticipantRepository.findByChatRoomIdAndMemberIdAndLeftAtIsNull(chatRoomId, reporterId)
-			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		if (!chatParticipantRepository.existsByChatRoomIdAndMemberId(chatRoomId, reporterId)) {
+			throw new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND);
+		}
 		ChatRoom room = chatRoomRepository.findById(chatRoomId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
 		Long reportedMemberId = chatParticipantRepository.findByChatRoomId(chatRoomId).stream()

@@ -28,6 +28,14 @@ import org.springframework.data.repository.query.Param;
 
 public interface PostRepository extends JpaRepository<Post, Long> {
 
+	/**
+	 * 회원 탈퇴(10-6): 이 회원이 쓴 글을 모두 삭제 표시한다. 이미 지운 글은 그대로 둔다.
+	 * 작업 공간을 비우지 않는다(clearAutomatically 없음). 비우면 탈퇴 트랜잭션이 먼저 읽은 회원 엔티티가 떨어져 나가 탈퇴 상태가 저장되지 않는다.
+	 */
+	@Modifying(flushAutomatically = true)
+	@Query("UPDATE Post p SET p.deletedAt = :now WHERE p.memberId = :memberId AND p.deletedAt IS NULL")
+	int deleteAllByWriter(@Param("memberId") Long memberId, @Param("now") LocalDateTime now);
+
 	/** 삭제하지 않았고 노출 상태가 맞는 게시글 (종류까지 맞아야 한다) */
 	Optional<Post> findByPostIdAndPostTypeAndVisibilityAndDeletedAtIsNull(Long postId, PostType postType,
 		PostVisibility visibility);

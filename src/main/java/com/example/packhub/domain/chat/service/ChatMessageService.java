@@ -46,7 +46,7 @@ public class ChatMessageService {
 	private final FileUsageValidator fileUsageValidator;
 
 	/**
-	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT).
+	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT). 상대가 탈퇴했으면 409 CHAT_OPPONENT_LEFT.
 	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내도 내 읽음 위치는 옮기지 않는다
 	 * (그사이 상대가 보낸, 아직 받지 않은 메시지가 읽음으로 바뀌지 않게).
 	 */
@@ -72,6 +72,11 @@ public class ChatMessageService {
 		// 번호를 받기 전에 방을 잠가, 같은 방 메시지가 번호 순서대로 커밋되게 한다
 		ChatRoom room = chatRoomRepository.findForUpdate(chatRoomId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		// 탈퇴도 방을 잠그고 안내 메시지를 넣으므로, 잠근 뒤에 확인해야 "상대방이 탈퇴했습니다." 뒤에 메시지가 끼지 않는다
+		if (chatParticipantRepository.findByChatRoomId(chatRoomId).stream()
+			.anyMatch(participant -> participant.getLeftAt() != null)) {
+			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
+		}
 		ChatMessage saved = chatMessageRepository.saveAndFlush(message);
 		room.recordMessage(saved.getCreatedAt(), preview);
 		return ChatMessageResponse.of(saved, memberId, file == null ? null

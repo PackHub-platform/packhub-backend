@@ -1,6 +1,8 @@
 package com.example.packhub.domain.subscription.service;
 
 import com.example.packhub.domain.business.service.BusinessVerificationService;
+import com.example.packhub.domain.member.entity.Member;
+import com.example.packhub.domain.member.entity.MemberStatus;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.member.service.CompanyMemberValidator;
 import com.example.packhub.domain.subscription.dto.ConfirmRequest;
@@ -113,6 +115,7 @@ public class SubscriptionService {
 	@Transactional(propagation = Propagation.NOT_SUPPORTED)
 	public OrderResponse createOrder(Long memberId, OrderRequest request) {
 		companyMemberValidator.validate(memberId);
+		validateNotWithdrawn(memberRepository.findById(memberId).orElseThrow());
 		businessVerificationService.validateApproved(memberId);
 		Plan plan = getPayablePlan(request.planId());
 		validateNoSubscriptionInUse(memberId);
@@ -179,7 +182,7 @@ public class SubscriptionService {
 	private String prepareConfirm(Long memberId, ConfirmRequest request) {
 		companyMemberValidator.validate(memberId);
 		businessVerificationService.validateApproved(memberId);
-		memberRepository.findForUpdateByMemberId(memberId);
+		validateNotWithdrawn(memberRepository.findForUpdateByMemberId(memberId).orElseThrow());
 		Payment order = paymentRepository.findForUpdateByOrderNo(request.orderNo())
 			.filter(payment -> payment.getMemberId().equals(memberId))
 			.orElseThrow(() -> new BusinessException(ErrorCode.ORDER_NOT_FOUND));
@@ -525,6 +528,24 @@ public class SubscriptionService {
 		return toResponse(subscription, memberId);
 	}
 
+	/**
+	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 READ_COMMITTED 트랜잭션 맨 앞에서 부른다. 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면
+	 * 같이 취소되고, 여기서 격리 수준을 정해도 적용되지 않는다(그래서 탈퇴 쪽이 READ_COMMITTED다).
+	 * 이용 중인 이용권은 남은 기간과 상관없이 바로 만료한다(환불 없음). 자동결제가 꺼져 정기결제와 요금 미납 재시도가 모두 멈춘다.
+	 * 회원의 카드는 모두 지우고, 토스 빌링키는 탈퇴가 커밋된 뒤에 지운다(discardCard). 이용권이 없으면 카드만 정리한다.
+	 * 결제 기록(Payment)은 5년 보관이라 그대로 둔다.
+	 * 결과를 확인 중인 결제가 있으면 409 PAYMENT_RESULT_PENDING. 나중에 결제가 확인되면 만료한 이용권이 다시 살아나거나
+	 * 탈퇴한 회원에게 이용권이 새로 생기기 때문이다. 정기결제와 같은 순서로 회원 행을 먼저 잠근다.
+	 */
+	@Transactional
+	public void cancelForWithdrawal(Long memberId) {
+		memberRepository.findForUpdateByMemberId(memberId);
+		validateNoUnconfirmedPayment(memberId);
+		subscriptionRepository.findInUse(memberId, LocalDate.now()).ifPresent(Subscription::expire);
+		paymentMethodRepository.findByMemberIdAndDeletedAtIsNull(memberId)
+			.forEach(method -> discardCard(method, billingKeyEncryptor.decrypt(method.getPgBillingKey())));
+	}
+
 	/** 이용 중인 이용권이 없으면 null을 돌려준다. 최근 결제 내역에는 결제 완료(PAID) 건만 보여 준다. */
 	public MySubscriptionResponse getMySubscription(Long memberId) {
 		return subscriptionRepository.findInUse(memberId, LocalDate.now())
@@ -681,6 +702,16 @@ public class SubscriptionService {
 				}
 			}
 		});
+	}
+
+	/**
+	 * 탈퇴한 회원은 결제할 수 없다. 탈퇴해도 Access Token은 만료(최대 30분)까지 유효해서, 그 사이에 열어 둔 주문을 승인하면
+	 * 결제되기 때문이다. 결제 승인에서는 회원 행을 잠근 뒤 확인하므로, 탈퇴(회원 행을 먼저 잠근다)와 겹쳐도 탈퇴가 끝난 상태를 본다.
+	 */
+	private static void validateNotWithdrawn(Member member) {
+		if (member.getStatus() == MemberStatus.WITHDRAWN) {
+			throw new BusinessException(ErrorCode.MEMBER_WITHDRAWN);
+		}
 	}
 
 	private void validateNoUnconfirmedPayment(Long memberId) {

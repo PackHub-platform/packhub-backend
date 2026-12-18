@@ -45,7 +45,7 @@ public class ChatParticipant extends BaseTimeEntity {
 	/** 마지막으로 읽은 메시지. 아직 하나도 안 읽었으면 null */
 	private Long lastReadMessageId;
 
-	/** 나가기는 이번 범위에 없어 쓰지 않는다 */
+	/** 이 방을 떠난 시각. 지금은 회원 탈퇴(10-6) 때만 채운다 (나가기 기능은 아직 없음) */
 	private LocalDateTime leftAt;
 
 	public static ChatParticipant join(Long chatRoomId, Long memberId) {
@@ -66,5 +66,11 @@ public class ChatParticipant extends BaseTimeEntity {
 		if (notificationEnabled != null) {
 			this.notificationEnabled = notificationEnabled;
 		}
+	}
+
+	/** 회원 탈퇴로 방을 떠난다. 내 정보 공개도 끈다 (가려진 연락처가 상대에게 보이지 않게) */
+	public void leaveByWithdrawal(LocalDateTime now) {
+		this.leftAt = now;
+		this.isInfoPublic = false;
 	}
 }

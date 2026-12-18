@@ -1,6 +1,7 @@
 package com.example.packhub.domain.verification.service;
 
 import com.example.packhub.domain.verification.entity.VerificationChannel;
+import com.example.packhub.domain.verification.entity.VerificationPurpose;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
@@ -22,35 +23,33 @@ import org.springframework.stereotype.Component;
 @RequiredArgsConstructor
 public class VerificationCodeSender {
 
-	private static final String SUBJECT = "[PackHub] 이메일 인증번호";
-
 	private final ObjectProvider<JavaMailSender> mailSender;
 
 	@Value("${spring.mail.username:}")
 	private String mailUsername;
 
 	/** 메일 발송에 실패하면 503 EMAIL_SEND_FAILED. 호출한 쪽 트랜잭션이 되돌려져서 인증번호 기록도 남지 않는다 */
-	public void send(VerificationChannel channel, String target, String code) {
+	public void send(VerificationChannel channel, String target, String code, VerificationPurpose purpose) {
 		if (channel == VerificationChannel.EMAIL && !mailUsername.isBlank()) {
-			sendMail(target, code);
+			sendMail(target, code, purpose);
 			return;
 		}
-		log.info("[인증번호] {} {} → {}", channel, target, code);
+		log.info("[인증번호] {} {} {} → {}", purpose, channel, target, code);
 	}
 
-	private void sendMail(String to, String code) {
+	private void sendMail(String to, String code, VerificationPurpose purpose) {
 		SimpleMailMessage message = new SimpleMailMessage();
 		message.setFrom("PackHub <" + mailUsername + ">");
 		message.setTo(to);
-		message.setSubject(SUBJECT);
+		message.setSubject(purpose.getMailSubject());
 		message.setText("""
 			안녕하세요, PackHub입니다.
 
 			이메일 인증번호는 [%s] 입니다.
-			5분 안에 회원가입 화면에 입력해 주세요.
+			5분 안에 %s에 입력해 주세요.
 
 			본인이 요청하지 않았다면 이 메일은 무시하셔도 됩니다.
-			""".formatted(code));
+			""".formatted(code, purpose.getScreenName()));
 		try {
 			mailSender.getObject().send(message);
 			log.info("[인증번호] EMAIL {} 메일 발송 완료", to);

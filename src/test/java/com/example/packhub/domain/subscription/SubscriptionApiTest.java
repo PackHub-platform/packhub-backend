@@ -1,6 +1,7 @@
 package com.example.packhub.domain.subscription;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -44,6 +45,8 @@ import com.example.packhub.domain.subscription.service.BillingKeyEncryptor;
 import com.example.packhub.domain.subscription.service.PaymentReconcileScheduler;
 import com.example.packhub.domain.subscription.service.SubscriptionRenewalScheduler;
 import com.example.packhub.domain.subscription.service.SubscriptionService;
+import com.example.packhub.global.error.BusinessException;
+import com.example.packhub.global.error.ErrorCode;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.example.packhub.global.toss.TossPaymentsClient;
 import com.example.packhub.global.toss.TossPaymentsException;
@@ -80,6 +83,8 @@ import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * 결제 요청은 재시도를 위해 트랜잭션 밖에서 저장되므로(테스트 롤백 불가) 테스트마다 데이터를 직접 지운다.
@@ -135,6 +140,9 @@ class SubscriptionApiTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private PlatformTransactionManager transactionManager;
 
 	@MockitoBean
 	private TossPaymentsClient tossPaymentsClient;
@@ -1367,6 +1375,93 @@ class SubscriptionApiTest {
 		assertThat(findSubscription(current).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
 		assertThat(subscriptionService.findSubscriptionIdsDueForRenewal()).isEmpty();
 		assertThat(subscriptionService.hasSubscriptionInUse(company)).isFalse();
+	}
+
+	@Test
+	void 회원_탈퇴는_이용권을_바로_만료하고_카드를_지워_정기결제하지_않는다() throws Exception {
+		Long subscriptionId = paidSubscription();
+
+		subscriptionService.cancelForWithdrawal(company);
+
+		Subscription expired = findSubscription(subscriptionId);
+		assertThat(expired.getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		assertThat(expired.isAutoRenew()).isFalse();
+		assertThat(expired.getNextBillingDate()).isNull();
+		assertThat(paymentMethodRepository.findAll()).allMatch(PaymentMethod::isDeleted);
+		verify(tossPaymentsClient).deleteBillingKey(BILLING_KEY);
+		assertThat(subscriptionService.hasSubscriptionInUse(company)).isFalse();
+
+		dueOn(subscriptionId, LocalDate.now());
+		runRenewal();
+		verifyApprovals(1); // 첫 결제뿐
+	}
+
+	@Test
+	void 요금_미납_중에_탈퇴하면_남은_재시도를_하지_않는다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		dueOn(subscriptionId, LocalDate.now().minusDays(1));
+		rejectApproval();
+		runRenewal();
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.PAYMENT_FAILED);
+		orderedAt(renewalOrders(subscriptionId).get(0).getOrderNo(), LocalDateTime.now().minusDays(1));
+
+		subscriptionService.cancelForWithdrawal(company);
+		runRenewal(); // 다음 날 재시도 차례
+
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		verifyApprovals(2); // 첫 결제 + 거절된 정기결제 한 번
+	}
+
+	@Test
+	void 해지_예약_중에_탈퇴해도_바로_만료하고_이용권이_없으면_넘어간다() throws Exception {
+		Long subscriptionId = paidSubscription();
+		cancellation(company, true).andExpect(status().isOk());
+
+		subscriptionService.cancelForWithdrawal(company);
+		subscriptionService.cancelForWithdrawal(otherCompany);
+
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.EXPIRED);
+		assertThat(paymentMethodRepository.findAll()).allMatch(PaymentMethod::isDeleted);
+	}
+
+	@Test
+	void 결제_결과를_확인하는_중이면_탈퇴할_수_없다() throws Exception {
+		String orderNo = unconfirmedOrder();
+
+		assertThatThrownBy(() -> subscriptionService.cancelForWithdrawal(company))
+			.isInstanceOfSatisfying(BusinessException.class,
+				e -> assertThat(e.getErrorCode()).isEqualTo(ErrorCode.PAYMENT_RESULT_PENDING));
+		assertThat(paymentMethodRepository.findAll()).noneMatch(PaymentMethod::isDeleted);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+		assertThat(findPayment(orderNo).getStatus()).isEqualTo(PaymentStatus.UNCONFIRMED);
+	}
+
+	@Test
+	void 탈퇴가_롤백되면_이용권과_빌링키는_그대로다() throws Exception {
+		Long subscriptionId = paidSubscription();
+
+		new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+			subscriptionService.cancelForWithdrawal(company);
+			status.setRollbackOnly(); // 탈퇴 서비스의 다른 처리가 실패한 경우
+		});
+
+		assertThat(findSubscription(subscriptionId).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(paymentMethodRepository.findAll()).noneMatch(PaymentMethod::isDeleted);
+		verify(tossPaymentsClient, never()).deleteBillingKey(anyString());
+	}
+
+	@Test
+	void 탈퇴한_회원은_결제를_요청하거나_승인할_수_없다() throws Exception {
+		String orderNo = orderNo(order(company, BASIC, "MONTHLY", true)); // 탈퇴 전에 열어 둔 주문
+		jdbcTemplate.update("UPDATE Member SET status = 'WITHDRAWN' WHERE memberId = ?", company);
+
+		confirm(company, orderNo)
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("MEMBER_WITHDRAWN"));
+		order(company, BASIC, "MONTHLY", true)
+			.andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("MEMBER_WITHDRAWN"));
+		verify(tossPaymentsClient, never()).issueBillingKey(anyString(), anyString());
 	}
 
 	@Test
