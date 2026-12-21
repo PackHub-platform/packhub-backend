@@ -1,5 +1,6 @@
 package com.example.packhub.domain.admin.service;
 
+import com.example.packhub.domain.admin.dto.AdminAutoRenewRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberAccountRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberDetailResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberFilter;
@@ -21,10 +22,13 @@ import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.entity.Role;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.member.service.MemberModerationService;
+import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import com.example.packhub.domain.subscription.entity.Plan;
 import com.example.packhub.domain.subscription.entity.Subscription;
 import com.example.packhub.domain.subscription.entity.SubscriptionStatus;
+import com.example.packhub.domain.subscription.repository.PaymentRepository;
 import com.example.packhub.domain.subscription.repository.PlanRepository;
+import com.example.packhub.domain.subscription.service.SubscriptionService;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
@@ -59,6 +63,8 @@ public class AdminMemberService {
 	private final CompanyRepository companyRepository;
 	private final MemberAdminMemoRepository memberAdminMemoRepository;
 	private final MemberModerationService memberModerationService;
+	private final SubscriptionService subscriptionService;
+	private final PaymentRepository paymentRepository;
 
 	/** 상단 현황: 탈퇴 제외(정지 포함) 일반·기업회원 수와 기업회원의 이용 중 이용권 플랜별 인원 */
 	public AdminMemberSummaryResponse getSummary() {
@@ -118,6 +124,22 @@ public class AdminMemberService {
 	}
 
 	/**
+	 * 기업회원의 자동결제 변경 (15-3). 갱신 중단은 해지 예약, 정상은 해지 예약 취소와 같다 (SubscriptionService).
+	 * 이미 그 상태면 바꾸지 않는다.
+	 *
+	 * @throws BusinessException MEMBER_NOT_FOUND(없는 회원·관리자 계정), SUBSCRIPTION_NOT_FOUND(이용 중 이용권 없음, 일반회원),
+	 *                           PAYMENT_RESULT_PENDING(결과 확인 중인 결제)
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public AdminMemberDetailResponse changeAutoRenew(Long memberId, AdminAutoRenewRequest request) {
+		Member member = memberRepository.findForUpdateByMemberId(memberId)
+			.filter(found -> found.getRole() == Role.USER)
+			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+		subscriptionService.changeAutoRenewByAdmin(memberId, request.autoRenew());
+		return detail(member);
+	}
+
+	/**
 	 * 계정 관리 저장. 상태가 바뀌면 정지·해제(사유 필수, 상태 변경 이력에도 남음)하고, 사유는 상태와 관계없이 회원 메모에 덮어쓴다.
 	 * 상태가 그대로인데 사유가 비었으면 메모를 지운다.
 	 *
@@ -168,8 +190,21 @@ public class AdminMemberService {
 			.map(found -> new AdminMemberDetailResponse.Memo(found.getMemo(), found.getUpdatedAt(),
 				memberRepository.findById(found.getUpdatedBy()).map(Member::getName).orElse(null)))
 			.orElse(null);
+		if (member.getMemberType() != MemberType.COMPANY) {
+			return new AdminMemberDetailResponse(member.getMemberId(), member.getMemberType(), member.getName(),
+				null, member.getStatus(), memo, null, List.of());
+		}
+		AdminMemberDetailResponse.SubscriptionDetail subscription = subscriptionRepository
+			.findInUse(member.getMemberId(), LocalDate.now())
+			.map(found -> AdminMemberDetailResponse.SubscriptionDetail.of(found,
+				planRepository.findById(found.getPlanId()).orElseThrow()))
+			.orElse(null);
+		List<AdminMemberDetailResponse.PaymentRow> payments = paymentRepository
+			.findTop5ByMemberIdAndStatusNotOrderByPaymentIdDesc(member.getMemberId(), PaymentStatus.PENDING).stream()
+			.map(AdminMemberDetailResponse.PaymentRow::from)
+			.toList();
 		return new AdminMemberDetailResponse(member.getMemberId(), member.getMemberType(), member.getName(),
-			companyName, member.getStatus(), memo);
+			companyName, member.getStatus(), memo, subscription, payments);
 	}
 
 	/** 회원마다 이용 중 이용권 하나 (여러 개면 가장 최근 것, findInUse와 같음) */

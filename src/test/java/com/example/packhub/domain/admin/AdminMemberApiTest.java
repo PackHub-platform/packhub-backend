@@ -19,7 +19,11 @@ import com.example.packhub.domain.member.entity.MemberStatusHistory;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.member.repository.MemberStatusHistoryRepository;
 import com.example.packhub.domain.subscription.entity.BillingCycle;
+import com.example.packhub.domain.subscription.entity.Payment;
+import com.example.packhub.domain.subscription.entity.SubscriptionStatus;
 import com.example.packhub.domain.subscription.entity.Subscription;
+import com.example.packhub.domain.subscription.repository.PaymentRepository;
+import com.example.packhub.domain.subscription.repository.PlanRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.jayway.jsonpath.JsonPath;
@@ -41,8 +45,10 @@ import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
-/** 관리자 회원 관리: 회원 현황·목록 (15-1), 회원 통합 관리 팝업의 계정 관리 (15-2·15-3) */
+/** 관리자 회원 관리: 회원 현황·목록 (15-1), 회원 통합 관리 팝업의 계정 관리 (15-2·15-3), 기업회원 이용권 관리 (15-3) */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -70,6 +76,15 @@ class AdminMemberApiTest {
 	private MemberStatusHistoryRepository memberStatusHistoryRepository;
 
 	@Autowired
+	private PaymentRepository paymentRepository;
+
+	@Autowired
+	private PlanRepository planRepository;
+
+	@Autowired
+	private PlatformTransactionManager transactionManager;
+
+	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
 	@Autowired
@@ -86,6 +101,7 @@ class AdminMemberApiTest {
 	@AfterEach
 	void cleanUp() {
 		memberAdminMemoRepository.deleteAllInBatch();
+		paymentRepository.deleteAllInBatch();
 		memberStatusHistoryRepository.deleteAllInBatch();
 		subscriptionRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
@@ -357,6 +373,140 @@ class AdminMemberApiTest {
 	}
 
 	@Test
+	void 기업회원_팝업은_이용_중_이용권과_결제_대기를_뺀_최근_결제_5건을_준다() throws Exception {
+		Long company = saveMember("c1@test.com", "01096100021", "이기업", MemberType.COMPANY, null);
+		saveSubscription(company, BASIC_PLAN, LocalDate.of(2026, 10, 1), null);
+		savePayment(company, "PH-20261001-000001", "PAID");
+		savePayment(company, "PH-20261001-000002", "FAILED");
+		savePayment(company, "PH-20261001-000003", "PAID");
+		savePayment(company, "PH-20261001-000004", "FAILED");
+		savePayment(company, "PH-20261001-000005", "PAID");
+		savePayment(company, "PH-20261001-000006", "PAID");
+		savePayment(company, "PH-20261001-000007", "PENDING");
+
+		member(company)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.subscription.planName").value("PackHub Basic"))
+			.andExpect(jsonPath("$.data.subscription.monthlyPrice").value(29000))
+			.andExpect(jsonPath("$.data.subscription.grantType").value("PAID"))
+			.andExpect(jsonPath("$.data.subscription.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.data.subscription.currentPeriodStart").value("2026-10-01"))
+			.andExpect(jsonPath("$.data.subscription.currentPeriodEnd").value("2026-10-31"))
+			.andExpect(jsonPath("$.data.subscription.nextBillingDate").value("2026-11-01"))
+			.andExpect(jsonPath("$.data.subscription.autoRenew").value(true))
+			.andExpect(jsonPath("$.data.payments.length()").value(5))
+			.andExpect(jsonPath("$.data.payments[0].orderNo").value("PH-20261001-000006"))
+			.andExpect(jsonPath("$.data.payments[0].planName").value("PackHub Basic"))
+			.andExpect(jsonPath("$.data.payments[0].amount").value(29000))
+			.andExpect(jsonPath("$.data.payments[0].status").value("PAID"))
+			.andExpect(jsonPath("$.data.payments[0].orderedAt").exists())
+			.andExpect(jsonPath("$.data.payments[0].paidAt").exists())
+			.andExpect(jsonPath("$.data.payments[2].orderNo").value("PH-20261001-000004"))
+			.andExpect(jsonPath("$.data.payments[2].status").value("FAILED"))
+			.andExpect(jsonPath("$.data.payments[2].paidAt").value(nullValue()))
+			.andExpect(jsonPath("$.data.payments[4].orderNo").value("PH-20261001-000002"));
+	}
+
+	@Test
+	void 이용권이_없는_기업회원과_일반회원은_이용권이_null이고_일반회원은_결제_내역이_비어_있다() throws Exception {
+		Long company = saveMember("c1@test.com", "01096100021", "이기업", MemberType.COMPANY, null);
+		saveSubscription(company, BASIC_PLAN, LocalDate.now(), Subscription::expire);
+		Long general = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+
+		member(company)
+			.andExpect(jsonPath("$.data.subscription").value(nullValue()))
+			.andExpect(jsonPath("$.data.payments.length()").value(0));
+		member(general)
+			.andExpect(jsonPath("$.data.subscription").value(nullValue()))
+			.andExpect(jsonPath("$.data.payments.length()").value(0));
+	}
+
+	@Test
+	void 자동결제를_갱신_중단하면_해지_예약이_되고_정상으로_돌리면_다시_결제일이_생긴다() throws Exception {
+		Long company = saveMember("c1@test.com", "01096100021", "이기업", MemberType.COMPANY, null);
+		Long subscriptionId = saveSubscription(company, BASIC_PLAN, LocalDate.now(), null);
+		LocalDate end = subscriptionRepository.findById(subscriptionId).orElseThrow().getCurrentPeriodEnd();
+
+		for (int i = 0; i < 2; i++) {
+			changeAutoRenew(company, false)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.data.subscription.status").value("CANCEL_SCHEDULED"))
+				.andExpect(jsonPath("$.data.subscription.autoRenew").value(false))
+				.andExpect(jsonPath("$.data.subscription.nextBillingDate").value(nullValue()));
+		}
+		Subscription cancelled = subscriptionRepository.findById(subscriptionId).orElseThrow();
+		assertThat(cancelled.getStatus()).isEqualTo(SubscriptionStatus.CANCEL_SCHEDULED);
+		assertThat(cancelled.getCancelRequestedAt()).isNotNull();
+
+		changeAutoRenew(company, true)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.subscription.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.data.subscription.autoRenew").value(true))
+			.andExpect(jsonPath("$.data.subscription.nextBillingDate").value(end.plusDays(1).toString()));
+	}
+
+	@Test
+	void 자동결제_변경_오류() throws Exception {
+		Long noSubscription = saveMember("c1@test.com", "01096100021", "미보유", MemberType.COMPANY, null);
+		Long general = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+		Long pending = saveMember("c2@test.com", "01096100022", "확인중", MemberType.COMPANY, null);
+		Long subscriptionId = saveSubscription(pending, BASIC_PLAN, LocalDate.now(), null);
+		savePayment(pending, "PH-20261001-000001", "UNCONFIRMED");
+
+		changeAutoRenew(noSubscription, false).andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+		changeAutoRenew(general, false).andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("SUBSCRIPTION_NOT_FOUND"));
+		changeAutoRenew(admin, false).andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error.code").value("MEMBER_NOT_FOUND"));
+		changeAutoRenew(pending, false).andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+		mockMvc.perform(put("/api/v1/admin/members/" + pending + "/subscription/auto-renew")
+				.header(HttpHeaders.AUTHORIZATION, adminBearer())
+				.contentType(MediaType.APPLICATION_JSON).content("{}"))
+			.andExpect(status().isBadRequest());
+		mockMvc.perform(put("/api/v1/admin/members/" + pending + "/subscription/auto-renew")
+				.header(HttpHeaders.AUTHORIZATION, bearer(pending, "USER"))
+				.contentType(MediaType.APPLICATION_JSON).content("{\"autoRenew\": false}"))
+			.andExpect(status().isForbidden());
+
+		assertThat(subscriptionRepository.findById(subscriptionId).orElseThrow().getStatus())
+			.isEqualTo(SubscriptionStatus.ACTIVE);
+	}
+
+	/**
+	 * 정기결제는 회원 행을 잠근 채 주문(UNCONFIRMED)을 저장하고 커밋한다. 그동안 갱신 중단을 하면 잠금을 기다렸다가
+	 * 저장된 주문을 보고 409로 막아야 한다 (안 그러면 해지했는데 결제된다).
+	 */
+	@Test
+	void 정기결제가_주문을_저장하는_중이면_기다렸다가_409로_막는다() throws Exception {
+		Long company = saveMember("c1@test.com", "01096100021", "이기업", MemberType.COMPANY, null);
+		Long subscriptionId = saveSubscription(company, BASIC_PLAN, LocalDate.now(), null);
+		CountDownLatch locked = new CountDownLatch(1);
+
+		CompletableFuture<Void> renewal = CompletableFuture.runAsync(() ->
+			new TransactionTemplate(transactionManager).executeWithoutResult(status -> {
+				memberRepository.findForUpdateByMemberId(company);
+				Payment order = Payment.pending("PH-20261001-000001", company,
+					planRepository.findById(BASIC_PLAN).orElseThrow(), BillingCycle.MONTHLY);
+				order.markUnconfirmed();
+				paymentRepository.save(order);
+				locked.countDown();
+				try {
+					Thread.sleep(1000);
+				} catch (InterruptedException e) {
+					Thread.currentThread().interrupt();
+				}
+			}));
+		locked.await();
+
+		changeAutoRenew(company, false).andExpect(status().isConflict());
+		renewal.join();
+		assertThat(subscriptionRepository.findById(subscriptionId).orElseThrow().getStatus())
+			.isEqualTo(SubscriptionStatus.ACTIVE);
+	}
+
+	@Test
 	void 일반_사용자는_팝업과_저장을_쓸_수_없다() throws Exception {
 		Long user = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
 
@@ -377,6 +527,20 @@ class AdminMemberApiTest {
 		return mockMvc.perform(put("/api/v1/admin/members/" + memberId + "/account")
 			.header(HttpHeaders.AUTHORIZATION, adminBearer())
 			.contentType(MediaType.APPLICATION_JSON).content(accountBody(status, reason)));
+	}
+
+	private ResultActions changeAutoRenew(Long memberId, boolean autoRenew) throws Exception {
+		return mockMvc.perform(put("/api/v1/admin/members/" + memberId + "/subscription/auto-renew")
+			.header(HttpHeaders.AUTHORIZATION, adminBearer())
+			.contentType(MediaType.APPLICATION_JSON).content("{\"autoRenew\": %s}".formatted(autoRenew)));
+	}
+
+	/** 주문을 만들고 상태를 바꾼다. PAID면 결제 시각도 채운다 */
+	private void savePayment(Long memberId, String orderNo, String status) {
+		Payment payment = paymentRepository.save(Payment.pending(orderNo, memberId,
+			planRepository.findById(BASIC_PLAN).orElseThrow(), BillingCycle.MONTHLY));
+		jdbcTemplate.update("UPDATE Payment SET status = ?, paidAt = IF(? = 'PAID', NOW(), NULL) WHERE paymentId = ?",
+			status, status, payment.getPaymentId());
 	}
 
 	private String accountBody(String status, String reason) {

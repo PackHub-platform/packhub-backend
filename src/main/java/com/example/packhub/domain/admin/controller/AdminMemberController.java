@@ -1,5 +1,6 @@
 package com.example.packhub.domain.admin.controller;
 
+import com.example.packhub.domain.admin.dto.AdminAutoRenewRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberAccountRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberDetailResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberPageResponse;
@@ -49,6 +50,7 @@ public class AdminMemberController {
 
 	@Operation(summary = "회원 통합 관리 팝업 (15-2·15-3)",
 		description = "관리자만. memo는 가장 최근에 저장한 변경 사유(없으면 null)로, 팝업의 사유 칸에 채운다. "
+			+ "기업회원은 subscription(이용 중 이용권, 없으면 null)과 payments(최근 결제 5건, 결제 대기 제외)를 준다. "
 			+ "없는 회원·관리자 계정은 404 MEMBER_NOT_FOUND.")
 	@GetMapping("/{memberId}")
 	public ApiResponse<AdminMemberDetailResponse> getMember(@PathVariable Long memberId) {
@@ -63,5 +65,15 @@ public class AdminMemberController {
 	public ApiResponse<AdminMemberDetailResponse> updateAccount(@CurrentMember Long adminId,
 		@PathVariable Long memberId, @Valid @RequestBody AdminMemberAccountRequest request) {
 		return ApiResponse.ok(adminMemberService.updateAccount(adminId, memberId, request));
+	}
+
+	@Operation(summary = "자동결제 변경 (15-3)",
+		description = "관리자만. autoRenew=false(갱신 중단)는 해지 예약(종료일까지 이용, 다음 결제 안 함, 환불 없음), "
+			+ "true(정상)는 해지 예약 취소. 이미 그 상태면 바꾸지 않는다. 이용 중 이용권이 없으면(일반회원 포함) "
+			+ "404 SUBSCRIPTION_NOT_FOUND, 결제 결과 확인 중이면 409 PAYMENT_RESULT_PENDING. 응답은 팝업 조회와 같다.")
+	@PutMapping("/{memberId}/subscription/auto-renew")
+	public ApiResponse<AdminMemberDetailResponse> changeAutoRenew(@PathVariable Long memberId,
+		@Valid @RequestBody AdminAutoRenewRequest request) {
+		return ApiResponse.ok(adminMemberService.changeAutoRenew(memberId, request));
 	}
 }

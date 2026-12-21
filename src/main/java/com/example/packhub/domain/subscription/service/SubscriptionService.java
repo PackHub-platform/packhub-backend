@@ -529,6 +529,22 @@ public class SubscriptionService {
 	}
 
 	/**
+	 * 관리자 기업회원 관리(15-3)의 자동결제 변경. false(갱신 중단)는 해지 예약, true(정상)는 해지 예약 취소와 같다.
+	 * 회원 기능과 달리 요청한 사람이 아니라 대상 회원의 이용권을 바꾸므로 기업회원 검사만 빼고, 같은 순서로 잠그고 검사한다.
+	 *
+	 * @throws BusinessException SUBSCRIPTION_NOT_FOUND(이용 중 이용권 없음), PAYMENT_RESULT_PENDING(결과 확인 중인 결제)
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void changeAutoRenewByAdmin(Long memberId, boolean autoRenew) {
+		Subscription subscription = lockInUse(memberId);
+		if (autoRenew) {
+			subscription.resume();
+		} else {
+			subscription.scheduleCancel();
+		}
+	}
+
+	/**
 	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 READ_COMMITTED 트랜잭션 맨 앞에서 부른다. 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면
 	 * 같이 취소되고, 여기서 격리 수준을 정해도 적용되지 않는다(그래서 탈퇴 쪽이 READ_COMMITTED다).
 	 * 이용 중인 이용권은 남은 기간과 상관없이 바로 만료한다(환불 없음). 자동결제가 꺼져 정기결제와 요금 미납 재시도가 모두 멈춘다.
@@ -561,6 +577,11 @@ public class SubscriptionService {
 	 */
 	private Subscription lockSubscriptionInUse(Long memberId) {
 		companyMemberValidator.validate(memberId);
+		return lockInUse(memberId);
+	}
+
+	/** 회원 행 잠금 → 결과 확인 중인 결제 없음 확인 → 이용 중인 이용권 조회 (lockSubscriptionInUse에서 기업회원 검사를 뺀 것) */
+	private Subscription lockInUse(Long memberId) {
 		memberRepository.findForUpdateByMemberId(memberId);
 		validateNoUnconfirmedPayment(memberId);
 		return subscriptionRepository.findInUse(memberId, LocalDate.now())

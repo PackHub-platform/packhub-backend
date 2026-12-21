@@ -24,6 +24,9 @@ public interface PaymentRepository extends JpaRepository<Payment, Long> {
 
 	List<Payment> findTop5ByMemberIdAndStatusOrderByPaymentIdDesc(Long memberId, PaymentStatus status);
 
+	/** 관리자 기업회원 팝업(15-3)의 최근 결제 5건. 결제 대기(PENDING)는 뺀다 */
+	List<Payment> findTop5ByMemberIdAndStatusNotOrderByPaymentIdDesc(Long memberId, PaymentStatus status);
+
 	@Query("select p.memberId from Payment p where p.orderNo = :orderNo")
 	Optional<Long> findMemberIdByOrderNo(@Param("orderNo") String orderNo);
 
