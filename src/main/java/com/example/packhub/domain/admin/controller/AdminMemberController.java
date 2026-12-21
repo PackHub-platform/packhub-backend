@@ -1,10 +1,13 @@
 package com.example.packhub.domain.admin.controller;
 
+import com.example.packhub.domain.admin.dto.AdminMemberAccountRequest;
+import com.example.packhub.domain.admin.dto.AdminMemberDetailResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberPageResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberSearchRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberSummaryResponse;
 import com.example.packhub.domain.admin.service.AdminMemberService;
 import com.example.packhub.global.common.ApiResponse;
+import com.example.packhub.global.security.CurrentMember;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -12,6 +15,9 @@ import lombok.RequiredArgsConstructor;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -39,5 +45,23 @@ public class AdminMemberController {
 	public ApiResponse<AdminMemberPageResponse> getMembers(
 		@ParameterObject @Valid @ModelAttribute AdminMemberSearchRequest request) {
 		return ApiResponse.ok(adminMemberService.getMembers(request));
+	}
+
+	@Operation(summary = "회원 통합 관리 팝업 (15-2·15-3)",
+		description = "관리자만. memo는 가장 최근에 저장한 변경 사유(없으면 null)로, 팝업의 사유 칸에 채운다. "
+			+ "없는 회원·관리자 계정은 404 MEMBER_NOT_FOUND.")
+	@GetMapping("/{memberId}")
+	public ApiResponse<AdminMemberDetailResponse> getMember(@PathVariable Long memberId) {
+		return ApiResponse.ok(adminMemberService.getMember(memberId));
+	}
+
+	@Operation(summary = "계정 관리 저장 (15-2·15-3)",
+		description = "관리자만. status가 바뀌면 정지(SUSPENDED, 모든 기기 로그아웃)·해제(ACTIVE)하고 사유는 필수(500자 이하, "
+			+ "없으면 400 INVALID_INPUT). reason은 상태와 관계없이 회원 메모에 덮어쓰고, 상태가 그대로인데 비워 보내면 메모를 지운다. "
+			+ "삭제(WITHDRAWN) 요청과 탈퇴한 회원은 409 INVALID_MEMBER_STATUS_TRANSITION(삭제는 추후 지원). 응답은 팝업 조회와 같다.")
+	@PutMapping("/{memberId}/account")
+	public ApiResponse<AdminMemberDetailResponse> updateAccount(@CurrentMember Long adminId,
+		@PathVariable Long memberId, @Valid @RequestBody AdminMemberAccountRequest request) {
+		return ApiResponse.ok(adminMemberService.updateAccount(adminId, memberId, request));
 	}
 }

@@ -3,16 +3,21 @@ package com.example.packhub.domain.admin;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.example.packhub.TestcontainersConfiguration;
+import com.example.packhub.domain.admin.entity.MemberAdminMemo;
+import com.example.packhub.domain.admin.repository.MemberAdminMemoRepository;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.member.entity.MemberStatus;
 import com.example.packhub.domain.member.entity.MemberType;
+import com.example.packhub.domain.member.entity.MemberStatusHistory;
 import com.example.packhub.domain.member.repository.MemberRepository;
+import com.example.packhub.domain.member.repository.MemberStatusHistoryRepository;
 import com.example.packhub.domain.subscription.entity.BillingCycle;
 import com.example.packhub.domain.subscription.entity.Subscription;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
@@ -21,6 +26,8 @@ import com.jayway.jsonpath.JsonPath;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.function.Consumer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,11 +37,12 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-/** 관리자 회원 관리: 회원 현황·목록 (15-1) */
+/** 관리자 회원 관리: 회원 현황·목록 (15-1), 회원 통합 관리 팝업의 계정 관리 (15-2·15-3) */
 @SpringBootTest
 @AutoConfigureMockMvc
 @Import(TestcontainersConfiguration.class)
@@ -56,6 +64,12 @@ class AdminMemberApiTest {
 	private SubscriptionRepository subscriptionRepository;
 
 	@Autowired
+	private MemberAdminMemoRepository memberAdminMemoRepository;
+
+	@Autowired
+	private MemberStatusHistoryRepository memberStatusHistoryRepository;
+
+	@Autowired
 	private JdbcTemplate jdbcTemplate;
 
 	@Autowired
@@ -71,6 +85,8 @@ class AdminMemberApiTest {
 
 	@AfterEach
 	void cleanUp() {
+		memberAdminMemoRepository.deleteAllInBatch();
+		memberStatusHistoryRepository.deleteAllInBatch();
 		subscriptionRepository.deleteAllInBatch();
 		companyRepository.deleteAllInBatch();
 		memberRepository.deleteAllInBatch();
@@ -224,6 +240,147 @@ class AdminMemberApiTest {
 			.andExpect(jsonPath("$.data.content[0].memberId").value(first));
 		members("size=51").andExpect(status().isBadRequest());
 		members("filter=UNKNOWN").andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void 팝업은_회원_정보와_업체명을_주고_메모가_없으면_null() throws Exception {
+		Long company = saveMember("c1@test.com", "01096100021", "이기업", MemberType.COMPANY, null);
+		saveCompany(company, "팩허브포장");
+
+		member(company)
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.memberId").value(company))
+			.andExpect(jsonPath("$.data.memberType").value("COMPANY"))
+			.andExpect(jsonPath("$.data.name").value("이기업"))
+			.andExpect(jsonPath("$.data.companyName").value("팩허브포장"))
+			.andExpect(jsonPath("$.data.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.data.memo").value(nullValue()));
+		member(admin).andExpect(status().isNotFound());
+		member(999_999L).andExpect(status().isNotFound());
+	}
+
+	@Test
+	void 정지하면_상태와_이력이_바뀌고_사유가_메모로_남는다() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+
+		saveAccount(member, "SUSPENDED", "스팸 게시글 반복 등록")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("SUSPENDED"))
+			.andExpect(jsonPath("$.data.memo.content").value("스팸 게시글 반복 등록"))
+			.andExpect(jsonPath("$.data.memo.updatedByName").value("관리자"))
+			.andExpect(jsonPath("$.data.memo.updatedAt").exists());
+
+		assertThat(memberRepository.findById(member).orElseThrow().getStatus()).isEqualTo(MemberStatus.SUSPENDED);
+		List<MemberStatusHistory> histories =
+			memberStatusHistoryRepository.findByMemberIdOrderByMemberStatusHistoryIdDesc(member);
+		assertThat(histories).hasSize(1);
+		assertThat(histories.get(0).getReason()).isEqualTo("스팸 게시글 반복 등록");
+		assertThat(histories.get(0).getChangedBy()).isEqualTo(admin);
+
+		saveAccount(member, "ACTIVE", "소명 확인")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.data.memo.content").value("소명 확인"));
+		assertThat(memberStatusHistoryRepository.findByMemberIdOrderByMemberStatusHistoryIdDesc(member)).hasSize(2);
+	}
+
+	@Test
+	void 상태가_그대로면_사유만_덮어쓰고_비우면_메모를_지운다() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+
+		saveAccount(member, "ACTIVE", "  첫 메모  ").andExpect(status().isOk());
+		saveAccount(member, "ACTIVE", "초기 입점 기업 무료 이용 지원").andExpect(status().isOk());
+
+		List<MemberAdminMemo> memos = memberAdminMemoRepository.findAll();
+		assertThat(memos).hasSize(1);
+		assertThat(memos.get(0).getMemo()).isEqualTo("초기 입점 기업 무료 이용 지원");
+		member(member).andExpect(jsonPath("$.data.memo.content").value("초기 입점 기업 무료 이용 지원"));
+		assertThat(memberStatusHistoryRepository.findByMemberIdOrderByMemberStatusHistoryIdDesc(member)).isEmpty();
+
+		saveAccount(member, "ACTIVE", "").andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.memo").value(nullValue()));
+		assertThat(memberAdminMemoRepository.findAll()).isEmpty();
+	}
+
+	@Test
+	void 상태를_바꾸는데_사유가_없거나_길면_400이고_아무것도_바뀌지_않는다() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+
+		saveAccount(member, "SUSPENDED", "").andExpect(status().isBadRequest());
+		saveAccount(member, "ACTIVE", "가".repeat(501)).andExpect(status().isBadRequest());
+		mockMvc.perform(put("/api/v1/admin/members/" + member + "/account")
+				.header(HttpHeaders.AUTHORIZATION, adminBearer())
+				.contentType(MediaType.APPLICATION_JSON).content("{\"reason\": \"사유\"}"))
+			.andExpect(status().isBadRequest());
+
+		assertThat(memberRepository.findById(member).orElseThrow().getStatus()).isEqualTo(MemberStatus.ACTIVE);
+		assertThat(memberAdminMemoRepository.findAll()).isEmpty();
+	}
+
+	@Test
+	void 삭제와_탈퇴한_회원은_409_관리자_계정과_없는_회원은_404() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+		Long withdrawn = saveMember("g2@test.com", "01096100012", "탈퇴", MemberType.GENERAL, null);
+		withdraw(withdrawn);
+
+		saveAccount(member, "WITHDRAWN", "강제 탈퇴").andExpect(status().isConflict());
+		saveAccount(withdrawn, "ACTIVE", "복구").andExpect(status().isConflict());
+		saveAccount(withdrawn, "WITHDRAWN", "메모만").andExpect(status().isConflict());
+		saveAccount(admin, "SUSPENDED", "관리자 정지").andExpect(status().isNotFound());
+		saveAccount(999_999L, "SUSPENDED", "없음").andExpect(status().isNotFound());
+
+		assertThat(memberRepository.findById(member).orElseThrow().getStatus()).isEqualTo(MemberStatus.ACTIVE);
+		assertThat(memberAdminMemoRepository.findAll()).isEmpty();
+	}
+
+	@Test
+	void 두_관리자가_같은_회원의_첫_메모를_동시에_저장해도_둘_다_성공하고_메모는_하나다() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+		for (int round = 0; round < 5; round++) {
+			memberAdminMemoRepository.deleteAllInBatch();
+			CountDownLatch start = new CountDownLatch(1);
+			List<CompletableFuture<Integer>> saves = List.of("메모 A", "메모 B").stream()
+				.map(memo -> CompletableFuture.supplyAsync(() -> {
+					try {
+						start.await();
+						return saveAccount(member, "ACTIVE", memo).andReturn().getResponse().getStatus();
+					} catch (Exception e) {
+						throw new IllegalStateException(e);
+					}
+				}))
+				.toList();
+			start.countDown();
+
+			assertThat(saves.stream().map(CompletableFuture::join).toList()).containsExactly(200, 200);
+			assertThat(memberAdminMemoRepository.findAll()).hasSize(1);
+		}
+	}
+
+	@Test
+	void 일반_사용자는_팝업과_저장을_쓸_수_없다() throws Exception {
+		Long user = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+
+		mockMvc.perform(get("/api/v1/admin/members/" + user).header(HttpHeaders.AUTHORIZATION, bearer(user, "USER")))
+			.andExpect(status().isForbidden());
+		mockMvc.perform(put("/api/v1/admin/members/" + user + "/account")
+				.header(HttpHeaders.AUTHORIZATION, bearer(user, "USER"))
+				.contentType(MediaType.APPLICATION_JSON).content(accountBody("ACTIVE", "메모")))
+			.andExpect(status().isForbidden());
+	}
+
+	private ResultActions member(Long memberId) throws Exception {
+		return mockMvc.perform(get("/api/v1/admin/members/" + memberId)
+			.header(HttpHeaders.AUTHORIZATION, adminBearer()));
+	}
+
+	private ResultActions saveAccount(Long memberId, String status, String reason) throws Exception {
+		return mockMvc.perform(put("/api/v1/admin/members/" + memberId + "/account")
+			.header(HttpHeaders.AUTHORIZATION, adminBearer())
+			.contentType(MediaType.APPLICATION_JSON).content(accountBody(status, reason)));
+	}
+
+	private String accountBody(String status, String reason) {
+		return "{\"status\": \"%s\", \"reason\": \"%s\"}".formatted(status, reason);
 	}
 
 	private ResultActions members(String query) throws Exception {

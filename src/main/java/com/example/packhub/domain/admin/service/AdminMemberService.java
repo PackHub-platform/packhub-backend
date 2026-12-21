@@ -1,5 +1,7 @@
 package com.example.packhub.domain.admin.service;
 
+import com.example.packhub.domain.admin.dto.AdminMemberAccountRequest;
+import com.example.packhub.domain.admin.dto.AdminMemberDetailResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberFilter;
 import com.example.packhub.domain.admin.dto.AdminMemberListItemResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberListItemResponse.SubscriptionLabel;
@@ -7,20 +9,30 @@ import com.example.packhub.domain.admin.dto.AdminMemberPageResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberSearchRequest;
 import com.example.packhub.domain.admin.dto.AdminMemberSummaryResponse;
 import com.example.packhub.domain.admin.dto.AdminMemberSummaryResponse.PlanCount;
+import com.example.packhub.domain.admin.entity.MemberAdminMemo;
 import com.example.packhub.domain.admin.repository.AdminMemberQueryRepository;
 import com.example.packhub.domain.admin.repository.AdminMemberRow;
+import com.example.packhub.domain.admin.repository.MemberAdminMemoRepository;
+import com.example.packhub.domain.company.entity.Company;
+import com.example.packhub.domain.company.repository.CompanyRepository;
+import com.example.packhub.domain.member.entity.Member;
 import com.example.packhub.domain.member.entity.MemberStatus;
 import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.entity.Role;
+import com.example.packhub.domain.member.repository.MemberRepository;
+import com.example.packhub.domain.member.service.MemberModerationService;
 import com.example.packhub.domain.subscription.entity.Plan;
 import com.example.packhub.domain.subscription.entity.Subscription;
 import com.example.packhub.domain.subscription.entity.SubscriptionStatus;
 import com.example.packhub.domain.subscription.repository.PlanRepository;
 import com.example.packhub.domain.subscription.repository.SubscriptionRepository;
+import com.example.packhub.global.error.BusinessException;
+import com.example.packhub.global.error.ErrorCode;
 import java.time.LocalDate;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -28,9 +40,13 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
-/** 관리자 회원 관리: 회원 현황·목록 (15-1). 관리자 계정(ADMIN)은 세지도, 목록에 넣지도 않는다 */
+/**
+ * 관리자 회원 관리: 회원 현황·목록 (15-1), 회원 통합 관리 팝업 (15-2 일반회원, 15-3 기업회원).
+ * 관리자 계정(ADMIN)은 세지도, 목록·팝업에 넣지도 않는다. 회원 상태는 MemberModerationService(승완)로만 바꾼다.
+ */
 @Service
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
@@ -39,6 +55,10 @@ public class AdminMemberService {
 	private final AdminMemberQueryRepository adminMemberQueryRepository;
 	private final SubscriptionRepository subscriptionRepository;
 	private final PlanRepository planRepository;
+	private final MemberRepository memberRepository;
+	private final CompanyRepository companyRepository;
+	private final MemberAdminMemoRepository memberAdminMemoRepository;
+	private final MemberModerationService memberModerationService;
 
 	/** 상단 현황: 탈퇴 제외(정지 포함) 일반·기업회원 수와 기업회원의 이용 중 이용권 플랜별 인원 */
 	public AdminMemberSummaryResponse getSummary() {
@@ -87,6 +107,69 @@ public class AdminMemberService {
 		return AdminMemberPageResponse.of(rows.map(row -> new AdminMemberListItemResponse(row.memberId(),
 			row.memberType(), row.name(), row.companyName(), row.status(),
 			label(subscriptions.get(row.memberId()), plans))));
+	}
+
+	/** 회원 통합 관리 팝업. 없는 회원·관리자 계정이면 404 MEMBER_NOT_FOUND */
+	public AdminMemberDetailResponse getMember(Long memberId) {
+		Member member = memberRepository.findById(memberId)
+			.filter(found -> found.getRole() == Role.USER)
+			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+		return detail(member);
+	}
+
+	/**
+	 * 계정 관리 저장. 상태가 바뀌면 정지·해제(사유 필수, 상태 변경 이력에도 남음)하고, 사유는 상태와 관계없이 회원 메모에 덮어쓴다.
+	 * 상태가 그대로인데 사유가 비었으면 메모를 지운다.
+	 *
+	 * <p>회원 행을 먼저 잠가 같은 회원을 두 관리자가 동시에 저장해도 차례대로 처리한다 (메모 첫 저장이 겹쳐 UNIQUE에 걸리지 않게).
+	 * READ_COMMITTED: 잠금을 기다린 뒤 앞의 저장이 남긴 메모를 보기 위해서다.
+	 *
+	 * @throws BusinessException MEMBER_NOT_FOUND(없는 회원·관리자 계정), INVALID_MEMBER_STATUS_TRANSITION(삭제 요청,
+	 *                           탈퇴한 회원), INVALID_INPUT(상태를 바꾸는데 사유가 없음)
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public AdminMemberDetailResponse updateAccount(Long adminId, Long memberId, AdminMemberAccountRequest request) {
+		Member member = memberRepository.findForUpdateByMemberId(memberId)
+			.filter(found -> found.getRole() == Role.USER)
+			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+		// 삭제(관리자 강제 탈퇴)는 승완 탈퇴(10-6) 메서드가 나오면 붙인다.
+		// 탈퇴한 회원을 정상·정지로 바꾸는 요청은 MemberModerationService가 409로 막는다
+		if (request.status() == MemberStatus.WITHDRAWN) {
+			throw new BusinessException(ErrorCode.INVALID_MEMBER_STATUS_TRANSITION);
+		}
+
+		if (request.status() != member.getStatus()) {
+			if (request.status() == MemberStatus.SUSPENDED) {
+				memberModerationService.suspend(memberId, adminId, request.reason());
+			} else {
+				memberModerationService.activate(memberId, adminId, request.reason());
+			}
+		}
+		saveMemo(memberId, adminId, request.reason());
+		return detail(member);
+	}
+
+	private void saveMemo(Long memberId, Long adminId, String reason) {
+		Optional<MemberAdminMemo> memo = memberAdminMemoRepository.findByMemberId(memberId);
+		if (reason == null) {
+			memo.ifPresent(memberAdminMemoRepository::delete);
+		} else if (memo.isPresent()) {
+			memo.get().overwrite(reason, adminId);
+		} else {
+			memberAdminMemoRepository.save(MemberAdminMemo.write(memberId, reason, adminId));
+		}
+	}
+
+	private AdminMemberDetailResponse detail(Member member) {
+		String companyName = member.getMemberType() == MemberType.COMPANY
+			? companyRepository.findByMemberIdAndDeletedAtIsNull(member.getMemberId()).map(Company::getName).orElse(null)
+			: null;
+		AdminMemberDetailResponse.Memo memo = memberAdminMemoRepository.findByMemberId(member.getMemberId())
+			.map(found -> new AdminMemberDetailResponse.Memo(found.getMemo(), found.getUpdatedAt(),
+				memberRepository.findById(found.getUpdatedBy()).map(Member::getName).orElse(null)))
+			.orElse(null);
+		return new AdminMemberDetailResponse(member.getMemberId(), member.getMemberType(), member.getName(),
+			companyName, member.getStatus(), memo);
 	}
 
 	/** 회원마다 이용 중 이용권 하나 (여러 개면 가장 최근 것, findInUse와 같음) */
