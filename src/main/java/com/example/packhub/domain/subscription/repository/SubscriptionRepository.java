@@ -32,6 +32,20 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
 		@Param("renewing") Collection<SubscriptionStatus> renewing,
 		@Param("cancelScheduled") SubscriptionStatus cancelScheduled, @Param("today") LocalDate today);
 
+	/** 여러 회원의 이용 중 이용권 (관리자 회원 목록). 기준은 findInUse와 같고, 회원마다 최근 것이 앞에 온다 */
+	default List<Subscription> findInUseByMemberIds(Collection<Long> memberIds, LocalDate today) {
+		return findInUseByMemberIds(memberIds, RENEWING, SubscriptionStatus.CANCEL_SCHEDULED, today);
+	}
+
+	@Query("""
+		select s from Subscription s
+		where s.memberId in :memberIds
+		  and (s.status in :renewing or (s.status = :cancelScheduled and s.currentPeriodEnd >= :today))
+		order by s.subscriptionId desc""")
+	List<Subscription> findInUseByMemberIds(@Param("memberIds") Collection<Long> memberIds,
+		@Param("renewing") Collection<SubscriptionStatus> renewing,
+		@Param("cancelScheduled") SubscriptionStatus cancelScheduled, @Param("today") LocalDate today);
+
 	@Query("select s.memberId from Subscription s where s.subscriptionId = :subscriptionId")
 	Optional<Long> findMemberIdBySubscriptionId(@Param("subscriptionId") Long subscriptionId);
 
