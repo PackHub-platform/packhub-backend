@@ -155,8 +155,8 @@ public class AdminMemberService {
 			.filter(found -> found.getRole() == Role.USER)
 			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
 		// 삭제(관리자 강제 탈퇴)는 승완 탈퇴(10-6) 메서드가 나오면 붙인다.
-		// 탈퇴한 회원을 정상·정지로 바꾸는 요청은 MemberModerationService가 409로 막는다
-		if (request.status() == MemberStatus.WITHDRAWN) {
+		// 탈퇴한 회원은 여기서 먼저 막는다. MemberModerationService는 사유를 상태보다 먼저 검사해서, 사유가 비면 400이 된다
+		if (request.status() == MemberStatus.WITHDRAWN || member.getStatus() == MemberStatus.WITHDRAWN) {
 			throw new BusinessException(ErrorCode.INVALID_MEMBER_STATUS_TRANSITION);
 		}
 
@@ -169,6 +169,16 @@ public class AdminMemberService {
 		}
 		saveMemo(memberId, adminId, request.reason());
 		return detail(member);
+	}
+
+	/**
+	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 부른다. 관리자 메모(변경 사유)를 지운다. 관리자가 메모에 적은 개인정보가
+	 * 탈퇴 뒤에 남지 않게 하기 위해서다. 정지·해제 사유는 MemberStatusHistory에 따로 남는다.
+	 * 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면 같이 취소된다. 메모가 없으면 넘어간다.
+	 */
+	@Transactional
+	public void deleteMemoForWithdrawal(Long memberId) {
+		memberAdminMemoRepository.findByMemberId(memberId).ifPresent(memberAdminMemoRepository::delete);
 	}
 
 	private void saveMemo(Long memberId, Long adminId, String reason) {

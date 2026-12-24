@@ -69,7 +69,9 @@ public class AdminMemberController {
 
 	@Operation(summary = "자동결제 변경 (15-3)",
 		description = "관리자만. autoRenew=false(갱신 중단)는 해지 예약(종료일까지 이용, 다음 결제 안 함, 환불 없음), "
-			+ "true(정상)는 해지 예약 취소. 이미 그 상태면 바꾸지 않는다. 이용 중 이용권이 없으면(일반회원 포함) "
+			+ "true(정상)는 해지 예약 취소. 이미 그 상태면 바꾸지 않는다. 결제일이 지났는데 정기결제(매일 10시) 전이거나 요금 미납 "
+			+ "재시도 중인 이용권은 이용기간이 이미 끝나 있어서, 갱신 중단하면 바로 이용이 끝나고 되돌릴 수 없다(회원 해지와 같음). "
+			+ "이용 중 이용권이 없으면(일반회원 포함) "
 			+ "404 SUBSCRIPTION_NOT_FOUND, 결제 결과 확인 중이면 409 PAYMENT_RESULT_PENDING. 응답은 팝업 조회와 같다.")
 	@PutMapping("/{memberId}/subscription/auto-renew")
 	public ApiResponse<AdminMemberDetailResponse> changeAutoRenew(@PathVariable Long memberId,

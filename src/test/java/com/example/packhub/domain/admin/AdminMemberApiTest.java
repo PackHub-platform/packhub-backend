@@ -10,6 +10,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.example.packhub.TestcontainersConfiguration;
 import com.example.packhub.domain.admin.entity.MemberAdminMemo;
 import com.example.packhub.domain.admin.repository.MemberAdminMemoRepository;
+import com.example.packhub.domain.admin.service.AdminMemberService;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.member.entity.Member;
@@ -74,6 +75,9 @@ class AdminMemberApiTest {
 
 	@Autowired
 	private MemberStatusHistoryRepository memberStatusHistoryRepository;
+
+	@Autowired
+	private AdminMemberService adminMemberService;
 
 	@Autowired
 	private PaymentRepository paymentRepository;
@@ -342,6 +346,10 @@ class AdminMemberApiTest {
 		saveAccount(member, "WITHDRAWN", "강제 탈퇴").andExpect(status().isConflict());
 		saveAccount(withdrawn, "ACTIVE", "복구").andExpect(status().isConflict());
 		saveAccount(withdrawn, "WITHDRAWN", "메모만").andExpect(status().isConflict());
+		saveAccount(withdrawn, "ACTIVE", "").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("INVALID_MEMBER_STATUS_TRANSITION"));
+		saveAccount(withdrawn, "SUSPENDED", "").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("INVALID_MEMBER_STATUS_TRANSITION"));
 		saveAccount(admin, "SUSPENDED", "관리자 정지").andExpect(status().isNotFound());
 		saveAccount(999_999L, "SUSPENDED", "없음").andExpect(status().isNotFound());
 
@@ -504,6 +512,21 @@ class AdminMemberApiTest {
 		renewal.join();
 		assertThat(subscriptionRepository.findById(subscriptionId).orElseThrow().getStatus())
 			.isEqualTo(SubscriptionStatus.ACTIVE);
+	}
+
+	@Test
+	void 탈퇴할_때_관리자_메모를_지운다() throws Exception {
+		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
+		Long other = saveMember("g2@test.com", "01096100012", "이다른", MemberType.GENERAL, null);
+		Long noMemo = saveMember("g3@test.com", "01096100013", "박없음", MemberType.GENERAL, null);
+		saveAccount(member, "ACTIVE", "연락처 010-0000-0000으로 안내함").andExpect(status().isOk());
+		saveAccount(other, "ACTIVE", "다른 회원 메모").andExpect(status().isOk());
+
+		adminMemberService.deleteMemoForWithdrawal(member);
+		adminMemberService.deleteMemoForWithdrawal(noMemo);
+
+		assertThat(memberAdminMemoRepository.findByMemberId(member)).isEmpty();
+		assertThat(memberAdminMemoRepository.findByMemberId(other)).isPresent();
 	}
 
 	@Test
