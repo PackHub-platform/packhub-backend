@@ -22,6 +22,7 @@ import com.example.packhub.domain.member.entity.MemberType;
 import com.example.packhub.domain.member.entity.Role;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.member.service.MemberModerationService;
+import com.example.packhub.domain.member.service.WithdrawalService;
 import com.example.packhub.domain.subscription.entity.PaymentStatus;
 import com.example.packhub.domain.subscription.entity.Plan;
 import com.example.packhub.domain.subscription.entity.Subscription;
@@ -63,6 +64,7 @@ public class AdminMemberService {
 	private final CompanyRepository companyRepository;
 	private final MemberAdminMemoRepository memberAdminMemoRepository;
 	private final MemberModerationService memberModerationService;
+	private final WithdrawalService withdrawalService;
 	private final SubscriptionService subscriptionService;
 	private final PaymentRepository paymentRepository;
 
@@ -146,18 +148,26 @@ public class AdminMemberService {
 	 * <p>회원 행을 먼저 잠가 같은 회원을 두 관리자가 동시에 저장해도 차례대로 처리한다 (메모 첫 저장이 겹쳐 UNIQUE에 걸리지 않게).
 	 * READ_COMMITTED: 잠금을 기다린 뒤 앞의 저장이 남긴 메모를 보기 위해서다.
 	 *
-	 * @throws BusinessException MEMBER_NOT_FOUND(없는 회원·관리자 계정), INVALID_MEMBER_STATUS_TRANSITION(삭제 요청,
-	 *                           탈퇴한 회원), INVALID_INPUT(상태를 바꾸는데 사유가 없음)
+	 * <p>삭제(WITHDRAWN)는 회원 탈퇴(10-6)와 같은 처리를 하고 되돌릴 수 없다. 사유는 상태 변경 이력에 남기고, 메모는 탈퇴 처리에서 지운다.
+	 *
+	 * @throws BusinessException MEMBER_NOT_FOUND(없는 회원·관리자 계정), INVALID_MEMBER_STATUS_TRANSITION(탈퇴한 회원),
+	 *                           INVALID_INPUT(상태를 바꾸는데 사유가 없음), PAYMENT_RESULT_PENDING(삭제할 때 결과 확인 중인 결제)
 	 */
 	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public AdminMemberDetailResponse updateAccount(Long adminId, Long memberId, AdminMemberAccountRequest request) {
 		Member member = memberRepository.findForUpdateByMemberId(memberId)
 			.filter(found -> found.getRole() == Role.USER)
 			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
-		// 삭제(관리자 강제 탈퇴)는 승완 탈퇴(10-6) 메서드가 나오면 붙인다.
 		// 탈퇴한 회원은 여기서 먼저 막는다. MemberModerationService는 사유를 상태보다 먼저 검사해서, 사유가 비면 400이 된다
-		if (request.status() == MemberStatus.WITHDRAWN || member.getStatus() == MemberStatus.WITHDRAWN) {
+		if (member.getStatus() == MemberStatus.WITHDRAWN) {
 			throw new BusinessException(ErrorCode.INVALID_MEMBER_STATUS_TRANSITION);
+		}
+		if (request.status() == MemberStatus.WITHDRAWN) {
+			if (request.reason() == null) {
+				throw new BusinessException(ErrorCode.INVALID_INPUT);
+			}
+			withdrawalService.withdrawByAdmin(memberId, adminId, request.reason());
+			return detail(member);
 		}
 
 		if (request.status() != member.getStatus()) {
@@ -169,16 +179,6 @@ public class AdminMemberService {
 		}
 		saveMemo(memberId, adminId, request.reason());
 		return detail(member);
-	}
-
-	/**
-	 * 회원 탈퇴(10-6)에서 탈퇴 서비스가 부른다. 관리자 메모(변경 사유)를 지운다. 관리자가 메모에 적은 개인정보가
-	 * 탈퇴 뒤에 남지 않게 하기 위해서다. 정지·해제 사유는 MemberStatusHistory에 따로 남는다.
-	 * 탈퇴 트랜잭션에 참여하므로 탈퇴가 롤백되면 같이 취소된다. 메모가 없으면 넘어간다.
-	 */
-	@Transactional
-	public void deleteMemoForWithdrawal(Long memberId) {
-		memberAdminMemoRepository.findByMemberId(memberId).ifPresent(memberAdminMemoRepository::delete);
 	}
 
 	private void saveMemo(Long memberId, Long adminId, String reason) {

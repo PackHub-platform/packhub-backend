@@ -10,7 +10,6 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.example.packhub.TestcontainersConfiguration;
 import com.example.packhub.domain.admin.entity.MemberAdminMemo;
 import com.example.packhub.domain.admin.repository.MemberAdminMemoRepository;
-import com.example.packhub.domain.admin.service.AdminMemberService;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.member.entity.Member;
@@ -75,9 +74,6 @@ class AdminMemberApiTest {
 
 	@Autowired
 	private MemberStatusHistoryRepository memberStatusHistoryRepository;
-
-	@Autowired
-	private AdminMemberService adminMemberService;
 
 	@Autowired
 	private PaymentRepository paymentRepository;
@@ -338,12 +334,11 @@ class AdminMemberApiTest {
 	}
 
 	@Test
-	void 삭제와_탈퇴한_회원은_409_관리자_계정과_없는_회원은_404() throws Exception {
+	void 탈퇴한_회원은_409_관리자_계정과_없는_회원은_404() throws Exception {
 		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
 		Long withdrawn = saveMember("g2@test.com", "01096100012", "탈퇴", MemberType.GENERAL, null);
 		withdraw(withdrawn);
 
-		saveAccount(member, "WITHDRAWN", "강제 탈퇴").andExpect(status().isConflict());
 		saveAccount(withdrawn, "ACTIVE", "복구").andExpect(status().isConflict());
 		saveAccount(withdrawn, "WITHDRAWN", "메모만").andExpect(status().isConflict());
 		saveAccount(withdrawn, "ACTIVE", "").andExpect(status().isConflict())
@@ -351,6 +346,7 @@ class AdminMemberApiTest {
 		saveAccount(withdrawn, "SUSPENDED", "").andExpect(status().isConflict())
 			.andExpect(jsonPath("$.error.code").value("INVALID_MEMBER_STATUS_TRANSITION"));
 		saveAccount(admin, "SUSPENDED", "관리자 정지").andExpect(status().isNotFound());
+		saveAccount(admin, "WITHDRAWN", "관리자 삭제").andExpect(status().isNotFound());
 		saveAccount(999_999L, "SUSPENDED", "없음").andExpect(status().isNotFound());
 
 		assertThat(memberRepository.findById(member).orElseThrow().getStatus()).isEqualTo(MemberStatus.ACTIVE);
@@ -515,18 +511,49 @@ class AdminMemberApiTest {
 	}
 
 	@Test
-	void 탈퇴할_때_관리자_메모를_지운다() throws Exception {
+	void 정지된_회원을_삭제하면_탈퇴_회원이_되고_삭제_필터에만_나온다() throws Exception {
 		Long member = saveMember("g1@test.com", "01096100011", "김일반", MemberType.GENERAL, null);
 		Long other = saveMember("g2@test.com", "01096100012", "이다른", MemberType.GENERAL, null);
-		Long noMemo = saveMember("g3@test.com", "01096100013", "박없음", MemberType.GENERAL, null);
-		saveAccount(member, "ACTIVE", "연락처 010-0000-0000으로 안내함").andExpect(status().isOk());
+		saveAccount(member, "SUSPENDED", "연락처 010-0000-0000으로 안내함").andExpect(status().isOk());
 		saveAccount(other, "ACTIVE", "다른 회원 메모").andExpect(status().isOk());
 
-		adminMemberService.deleteMemoForWithdrawal(member);
-		adminMemberService.deleteMemoForWithdrawal(noMemo);
+		saveAccount(member, "WITHDRAWN", "  반복 위반으로 삭제  ")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.status").value("WITHDRAWN"))
+			.andExpect(jsonPath("$.data.name").value(Member.WITHDRAWN_NAME))
+			.andExpect(jsonPath("$.data.memo").value(nullValue()));
 
 		assertThat(memberAdminMemoRepository.findByMemberId(member)).isEmpty();
 		assertThat(memberAdminMemoRepository.findByMemberId(other)).isPresent();
+		MemberStatusHistory history =
+			memberStatusHistoryRepository.findByMemberIdOrderByMemberStatusHistoryIdDesc(member).get(0);
+		assertThat(history.getFromStatus()).isEqualTo(MemberStatus.SUSPENDED);
+		assertThat(history.getToStatus()).isEqualTo(MemberStatus.WITHDRAWN);
+		assertThat(history.getReason()).isEqualTo("반복 위반으로 삭제");
+		assertThat(history.getChangedBy()).isEqualTo(admin);
+		assertThat(memberIds("filter=WITHDRAWN")).containsExactly(member);
+		assertThat(memberIds("")).containsExactly(other);
+		saveAccount(member, "WITHDRAWN", "다시 삭제").andExpect(status().isConflict());
+	}
+
+	@Test
+	void 삭제는_사유가_필요하고_결제_결과_확인_중이면_409이며_아무것도_바뀌지_않는다() throws Exception {
+		Long member = saveMember("c1@test.com", "01096100021", "최기업", MemberType.COMPANY, null);
+		Company company = saveCompany(member, "삭제포장");
+		saveSubscription(member, BASIC_PLAN, LocalDate.now(), null);
+		saveAccount(member, "ACTIVE", "남겨 둘 메모").andExpect(status().isOk());
+
+		saveAccount(member, "WITHDRAWN", " ").andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error.code").value("INVALID_INPUT"));
+		savePayment(member, "PH-20261227-900001", "UNCONFIRMED");
+		saveAccount(member, "WITHDRAWN", "삭제").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("PAYMENT_RESULT_PENDING"));
+
+		assertThat(memberRepository.findById(member).orElseThrow().getStatus()).isEqualTo(MemberStatus.ACTIVE);
+		assertThat(companyRepository.findById(company.getCompanyId()).orElseThrow().isDeleted()).isFalse();
+		assertThat(subscriptionRepository.findAll().get(0).getStatus()).isEqualTo(SubscriptionStatus.ACTIVE);
+		assertThat(memberAdminMemoRepository.findByMemberId(member)).isPresent();
+		assertThat(memberStatusHistoryRepository.findByMemberIdOrderByMemberStatusHistoryIdDesc(member)).isEmpty();
 	}
 
 	@Test
