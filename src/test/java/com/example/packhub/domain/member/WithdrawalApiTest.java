@@ -339,11 +339,7 @@ class WithdrawalApiTest {
 					throw new IllegalStateException(e);
 				}
 			});
-			try {
-				Thread.sleep(500);
-			} catch (InterruptedException e) {
-				throw new IllegalStateException(e);
-			}
+			awaitLockWait();
 			withdrawalService.withdrawByAdmin(leaver, other, "관리자 삭제");
 			return request;
 		});
@@ -357,6 +353,23 @@ class WithdrawalApiTest {
 		mockMvc.perform(post("/api/v1/members/me/withdraw").contentType(MediaType.APPLICATION_JSON)
 				.content("{\"password\": \"" + PASSWORD + "\"}"))
 			.andExpect(status().isUnauthorized());
+	}
+
+	/** 다른 요청이 행 잠금을 기다리기 시작할 때까지 기다린다 (시간을 정해 두고 기다리면, 요청이 늦게 오면 잠금 없이도 통과할 수 있다) */
+	private void awaitLockWait() {
+		long deadline = System.currentTimeMillis() + 10_000;
+		// 잠금을 기다리는 동안에는 그 연결의 FOR UPDATE 쿼리가 실행 중으로 보인다 (같은 DB 계정의 연결만 보임)
+		while (jdbcTemplate.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+			+ "WHERE ID <> CONNECTION_ID() AND INFO LIKE '%for update%'", Integer.class) == 0) {
+			if (System.currentTimeMillis() > deadline) {
+				throw new IllegalStateException("10초 안에 잠금 대기가 생기지 않았습니다");
+			}
+			try {
+				Thread.sleep(20);
+			} catch (InterruptedException e) {
+				throw new IllegalStateException(e);
+			}
+		}
 	}
 
 	private ResultActions withdraw(String access, String password) throws Exception {
