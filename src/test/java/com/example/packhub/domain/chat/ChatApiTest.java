@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -18,6 +20,7 @@ import com.example.packhub.domain.chat.repository.ChatMessageRepository;
 import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
 import com.example.packhub.domain.chat.repository.ChatRoomRepository;
 import com.example.packhub.domain.chat.service.ChatModerationService;
+import com.example.packhub.domain.chat.service.ChatRoomService;
 import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.file.entity.File;
@@ -37,6 +40,8 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.Arrays;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -49,8 +54,11 @@ import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.services.s3.presigner.S3Presigner;
@@ -109,6 +117,15 @@ class ChatApiTest {
 
 	@Autowired
 	private JwtProvider jwtProvider;
+
+	@Autowired
+	private ChatRoomService chatRoomService;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private PlatformTransactionManager transactionManager;
 
 	/** 업체를 등록한 기업회원. 글 작성자이자 업체 주인 */
 	private Long owner;
@@ -422,7 +439,7 @@ class ChatApiTest {
 
 		ChatParticipant left = chatParticipantRepository
 			.findByChatRoomIdAndMemberIdAndLeftAtIsNull(second, owner).orElseThrow();
-		left.leaveByWithdrawal(LocalDateTime.now());
+		left.leave(LocalDateTime.now());
 		chatParticipantRepository.save(left);
 		expectUnreadRooms(owner, 0);
 
@@ -465,7 +482,180 @@ class ChatApiTest {
 			.extracting("errorCode").isEqualTo(ErrorCode.CHAT_ROOM_NOT_FOUND);
 	}
 
+	// ---------- 차단·나가기 (12-2) ----------
+
+	@Test
+	void 차단하면_양쪽_다_보낼_수_없고_상대는_차단당한_것을_모르며_해제하면_다시_보낸다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		send(owner, roomId, "{\"content\": \"차단 전\"}").andExpect(status().isCreated());
+
+		block(inquirer, roomId).andExpect(status().isOk());
+		block(inquirer, roomId).andExpect(status().isOk());
+
+		send(inquirer, roomId, "{\"content\": \"나\"}").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("CHAT_OPPONENT_BLOCKED"));
+		send(owner, roomId, "{\"content\": \"상대\"}").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("CHAT_SEND_NOT_ALLOWED"))
+			.andExpect(jsonPath("$.error.message").value("메시지를 보낼 수 없습니다."));
+		rooms(inquirer).andExpect(jsonPath("$.data.content[0].blocked").value(true));
+		room(inquirer, roomId).andExpect(jsonPath("$.data.room.blocked").value(true));
+		// 상대 쪽에는 차단 표시가 없다
+		rooms(owner).andExpect(jsonPath("$.data.content[0].blocked").value(false));
+		room(owner, roomId).andExpect(jsonPath("$.data.room.blocked").value(false));
+		// 지난 대화는 그대로 보인다
+		messages(inquirer, roomId, null).andExpect(jsonPath("$.data.messages[1].content").value("차단 전"));
+
+		// 상대가 해제를 불러도 내 차단은 풀리지 않는다
+		unblock(owner, roomId).andExpect(status().isOk());
+		send(owner, roomId, "{\"content\": \"상대\"}").andExpect(status().isConflict());
+
+		unblock(inquirer, roomId).andExpect(status().isOk());
+		rooms(inquirer).andExpect(jsonPath("$.data.content[0].blocked").value(false));
+		send(inquirer, roomId, "{\"content\": \"나\"}").andExpect(status().isCreated());
+		send(owner, roomId, "{\"content\": \"상대\"}").andExpect(status().isCreated());
+	}
+
+	@Test
+	void 차단은_그_방에만_걸린다() throws Exception {
+		Long blocked = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		Long another = openedId(open(inquirer, "{\"companyId\": " + ownerCompanyId + "}"));
+		block(owner, blocked).andExpect(status().isOk());
+
+		send(inquirer, blocked, "{\"content\": \"1\"}").andExpect(status().isConflict());
+		send(inquirer, another, "{\"content\": \"2\"}").andExpect(status().isCreated());
+	}
+
+	@Test
+	void 나가면_내_목록에서_빠지고_상대는_대화를_보지만_더_보낼_수_없다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		send(owner, roomId, "{\"content\": \"안 읽은 메시지\"}");
+		mockMvc.perform(patch("/api/v1/chat-rooms/{id}/settings", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(inquirer))
+			.contentType(MediaType.APPLICATION_JSON).content("{\"isInfoPublic\": true}"));
+		expectUnreadRooms(inquirer, 1);
+
+		leave(inquirer, roomId).andExpect(status().isOk());
+
+		rooms(inquirer).andExpect(jsonPath("$.data.totalElements").value(0));
+		expectUnreadRooms(inquirer, 0);
+		messages(inquirer, roomId, null).andExpect(status().isNotFound());
+		send(inquirer, roomId, "{\"content\": \"나\"}").andExpect(status().isNotFound());
+		leave(inquirer, roomId).andExpect(status().isNotFound());
+
+		rooms(owner)
+			.andExpect(jsonPath("$.data.content[0].opponent.left").value(true))
+			.andExpect(jsonPath("$.data.content[0].opponent.withdrawn").value(false))
+			.andExpect(jsonPath("$.data.content[0].opponent.name").value("김문의"))
+			.andExpect(jsonPath("$.data.content[0].opponent.phone").value(nullValue()))
+			.andExpect(jsonPath("$.data.content[0].lastMessagePreview").value("참여자가 대화방을 나갔습니다."));
+		messages(owner, roomId, null).andExpect(jsonPath("$.data.messages.length()").value(3));
+		send(owner, roomId, "{\"content\": \"계세요?\"}").andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error.code").value("CHAT_OPPONENT_LEFT"));
+		// 나간 뒤에도 신고 대상은 찾을 수 있다
+		assertThat(chatModerationService.getReportTarget(roomId, inquirer).reportedMemberId()).isEqualTo(owner);
+	}
+
+	@Test
+	void 나갔다가_채팅하기를_다시_누르면_예전_대화가_보이고_다시_주고받는다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		send(inquirer, roomId, "{\"content\": \"예전 대화\"}");
+		leave(inquirer, roomId);
+
+		open(inquirer, "{\"postId\": " + postId + "}")
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.data.chatRoomId").value(roomId))
+			.andExpect(jsonPath("$.data.created").value(false));
+		// 이미 들어와 있으면 안내가 더 생기지 않는다
+		open(inquirer, "{\"postId\": " + postId + "}");
+
+		messages(inquirer, roomId, null).andExpect(jsonPath("$.data.messages[*].content").value(contains(
+			"대화가 시작되었습니다.", "예전 대화", "참여자가 대화방을 나갔습니다.", "대화가 다시 시작되었습니다.")));
+		rooms(owner).andExpect(jsonPath("$.data.content[0].opponent.left").value(false));
+		send(owner, roomId, "{\"content\": \"다시 안녕하세요\"}").andExpect(status().isCreated());
+	}
+
+	@Test
+	void 탈퇴한_회원은_남은_토큰으로_나갔던_방에_다시_들어갈_수_없다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		leave(inquirer, roomId);
+		Member member = memberRepository.findById(inquirer).orElseThrow();
+		member.withdraw(LocalDateTime.now());
+		memberRepository.save(member);
+
+		open(inquirer, "{\"postId\": " + postId + "}").andExpect(status().isForbidden())
+			.andExpect(jsonPath("$.error.code").value("MEMBER_WITHDRAWN"));
+	}
+
+	@Test
+	void 참여하지_않은_방은_차단하거나_나갈_수_없다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+
+		block(stranger, roomId).andExpect(status().isNotFound());
+		unblock(stranger, roomId).andExpect(status().isNotFound());
+		leave(stranger, roomId).andExpect(status().isNotFound());
+		mockMvc.perform(post("/api/v1/chat-rooms/{id}/leave", roomId)).andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void 메시지_보내기가_기다리는_사이_상대가_차단하면_그_메시지는_들어가지_않는다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+
+		CompletableFuture<Integer> sending = new TransactionTemplate(transactionManager).execute(tx -> {
+			chatRoomRepository.findForUpdate(roomId).orElseThrow();
+			CompletableFuture<Integer> request = CompletableFuture.supplyAsync(() -> {
+				try {
+					return send(inquirer, roomId, "{\"content\": \"끼어든 메시지\"}").andReturn().getResponse()
+						.getStatus();
+				} catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+			});
+			awaitLockWait();
+			chatRoomService.block(owner, roomId);
+			return request;
+		});
+
+		assertThat(sending.get(30, TimeUnit.SECONDS)).isEqualTo(409);
+		messages(owner, roomId, null).andExpect(jsonPath("$.data.messages.length()").value(1));
+	}
+
 	// ---------- 도우미 ----------
+
+	private ResultActions block(long memberId, long roomId) throws Exception {
+		return mockMvc.perform(put("/api/v1/chat-rooms/{id}/block", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	private ResultActions unblock(long memberId, long roomId) throws Exception {
+		return mockMvc.perform(delete("/api/v1/chat-rooms/{id}/block", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	private ResultActions leave(long memberId, long roomId) throws Exception {
+		return mockMvc.perform(post("/api/v1/chat-rooms/{id}/leave", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	private ResultActions room(long memberId, long roomId) throws Exception {
+		return mockMvc.perform(get("/api/v1/chat-rooms/{id}", roomId)
+			.header(HttpHeaders.AUTHORIZATION, bearer(memberId)));
+	}
+
+	/** 다른 요청이 방 잠금을 기다리기 시작할 때까지 기다린다. 기다리는 동안 그 연결의 FOR UPDATE 쿼리가 실행 중으로 보인다 */
+	private void awaitLockWait() {
+		long deadline = System.currentTimeMillis() + 10_000;
+		while (jdbcTemplate.queryForObject("SELECT COUNT(*) FROM information_schema.PROCESSLIST "
+			+ "WHERE ID <> CONNECTION_ID() AND INFO LIKE '%for update%'", Integer.class) == 0) {
+			if (System.currentTimeMillis() > deadline) {
+				throw new IllegalStateException("10초 안에 잠금 대기가 생기지 않았습니다");
+			}
+			try {
+				Thread.sleep(20);
+			} catch (InterruptedException e) {
+				throw new IllegalStateException(e);
+			}
+		}
+	}
 
 	private ResultActions open(long memberId, String body) throws Exception {
 		return mockMvc.perform(post("/api/v1/chat-rooms").header(HttpHeaders.AUTHORIZATION, bearer(memberId))

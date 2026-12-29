@@ -182,6 +182,7 @@ class WithdrawalApiTest {
 			.andExpect(jsonPath("$.data.content[0].chatRoomId").value(roomId.intValue()))
 			.andExpect(jsonPath("$.data.content[0].opponent.name").value("탈퇴한 회원"))
 			.andExpect(jsonPath("$.data.content[0].opponent.withdrawn").value(true))
+			.andExpect(jsonPath("$.data.content[0].opponent.left").value(true))
 			.andExpect(jsonPath("$.data.content[0].opponent.phone").doesNotExist())
 			.andExpect(jsonPath("$.data.content[0].lastMessagePreview").value("상대방이 탈퇴했습니다."));
 		mockMvc.perform(post("/api/v1/chat-rooms/{id}/messages", roomId)

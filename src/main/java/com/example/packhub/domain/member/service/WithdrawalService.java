@@ -83,7 +83,7 @@ public class WithdrawalService {
 		for (ChatParticipant me : chatParticipantRepository.findByMemberIdAndLeftAtIsNull(memberId)) {
 			// 메시지를 보낼 때와 같은 순서로 방을 먼저 잠가, 안내 메시지가 번호 순서대로 들어가게 한다
 			ChatRoom room = chatRoomRepository.findForUpdate(me.getChatRoomId()).orElseThrow();
-			me.leaveByWithdrawal(now);
+			me.leave(now);
 			ChatMessage notice = chatMessageRepository.save(ChatMessage.system(room.getChatRoomId(),
 				OPPONENT_LEFT_MESSAGE));
 			room.recordMessage(notice.getCreatedAt(), OPPONENT_LEFT_MESSAGE);

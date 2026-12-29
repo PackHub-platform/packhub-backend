@@ -45,8 +45,11 @@ public class ChatParticipant extends BaseTimeEntity {
 	/** 마지막으로 읽은 메시지. 아직 하나도 안 읽었으면 null */
 	private Long lastReadMessageId;
 
-	/** 이 방을 떠난 시각. 지금은 회원 탈퇴(10-6) 때만 채운다 (나가기 기능은 아직 없음) */
+	/** 이 방을 떠난 시각. 채팅방 나가기(12-2)와 회원 탈퇴(10-6) 때 채운다. 탈퇴인지는 회원 상태로 구분한다 */
 	private LocalDateTime leftAt;
+
+	/** 이 방에서 내가 상대를 차단한 시각. 차단하지 않았으면 null */
+	private LocalDateTime blockedAt;
 
 	public static ChatParticipant join(Long chatRoomId, Long memberId) {
 		ChatParticipant participant = new ChatParticipant();
@@ -68,8 +71,32 @@ public class ChatParticipant extends BaseTimeEntity {
 		}
 	}
 
-	/** 회원 탈퇴로 방을 떠난다. 내 정보 공개도 끈다 (가려진 연락처가 상대에게 보이지 않게) */
-	public void leaveByWithdrawal(LocalDateTime now) {
+	/** 이미 차단했으면 처음 차단한 시각을 그대로 둔다 */
+	public void block(LocalDateTime now) {
+		if (blockedAt == null) {
+			this.blockedAt = now;
+		}
+	}
+
+	public void unblock() {
+		this.blockedAt = null;
+	}
+
+	public boolean isBlocking() {
+		return blockedAt != null;
+	}
+
+	public boolean hasLeft() {
+		return leftAt != null;
+	}
+
+	/** 나갔던 방에 다시 들어온다. 나갈 때 끈 내 정보 공개는 꺼진 채로 둔다 */
+	public void rejoin() {
+		this.leftAt = null;
+	}
+
+	/** 나가기·회원 탈퇴로 방을 떠난다. 내 정보 공개도 끈다 (떠난 뒤 연락처가 상대에게 계속 보이지 않게) */
+	public void leave(LocalDateTime now) {
 		this.leftAt = now;
 		this.isInfoPublic = false;
 	}
