@@ -60,7 +60,10 @@ public class AdminMemberController {
 	@Operation(summary = "계정 관리 저장 (15-2·15-3)",
 		description = "관리자만. status가 바뀌면 정지(SUSPENDED, 모든 기기 로그아웃)·해제(ACTIVE)하고 사유는 필수(500자 이하, "
 			+ "없으면 400 INVALID_INPUT). reason은 상태와 관계없이 회원 메모에 덮어쓰고, 상태가 그대로인데 비워 보내면 메모를 지운다. "
-			+ "삭제(WITHDRAWN) 요청과 탈퇴한 회원은 409 INVALID_MEMBER_STATUS_TRANSITION(삭제는 추후 지원). 응답은 팝업 조회와 같다.")
+			+ "삭제(WITHDRAWN)는 회원 탈퇴와 같은 처리(이용권 즉시 종료·환불 없음, 업체·글 삭제, 채팅방 나가기, 개인정보 가리기, "
+			+ "모든 기기 로그아웃, 메모 삭제)이고 되돌릴 수 없다. 사유 필수, 사유는 상태 변경 이력에 남는다. 결제 결과 확인 중이면 "
+			+ "409 PAYMENT_RESULT_PENDING(아무것도 바뀌지 않음). 탈퇴한 회원은 409 INVALID_MEMBER_STATUS_TRANSITION. "
+			+ "응답은 팝업 조회와 같다.")
 	@PutMapping("/{memberId}/account")
 	public ApiResponse<AdminMemberDetailResponse> updateAccount(@CurrentMember Long adminId,
 		@PathVariable Long memberId, @Valid @RequestBody AdminMemberAccountRequest request) {
