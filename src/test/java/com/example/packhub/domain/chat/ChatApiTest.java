@@ -13,6 +13,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.example.packhub.TestcontainersConfiguration;
 import com.example.packhub.domain.chat.dto.ChatRoomReference;
+import com.example.packhub.domain.chat.entity.ChatParticipant;
 import com.example.packhub.domain.chat.repository.ChatMessageRepository;
 import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
 import com.example.packhub.domain.chat.repository.ChatRoomRepository;
@@ -33,6 +34,8 @@ import com.example.packhub.global.error.ErrorCode;
 import com.example.packhub.global.security.jwt.JwtProvider;
 import com.jayway.jsonpath.JsonPath;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.util.Arrays;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -368,6 +371,65 @@ class ChatApiTest {
 	}
 
 	@Test
+	void 서비스로_거르면_그_서비스의_방만_나오고_전체_개수도_맞는다() throws Exception {
+		Long company = openedId(open(inquirer, "{\"companyId\": " + ownerCompanyId + "}"));
+		Long request = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		Long outsourcing = openRoomOf(PostType.OUTSOURCING);
+		Long jobOffer = openRoomOf(PostType.JOB_OFFER);
+		Long jobSeek = openRoomOf(PostType.JOB_SEEK);
+		Long tradeSell = openRoomOf(PostType.TRADE_SELL);
+		Long tradeBuy = openRoomOf(PostType.TRADE_BUY);
+
+		expectRooms("COMPANY", company);
+		expectRooms("REQUEST", request);
+		expectRooms("OUTSOURCING", outsourcing);
+		expectRooms("JOB", jobSeek, jobOffer);
+		expectRooms("TRADE", tradeBuy, tradeSell);
+		rooms(inquirer).andExpect(jsonPath("$.data.totalElements").value(7));
+
+		// 페이지로 나눠도 전체 개수는 거른 결과 기준이다
+		roomsOf("JOB", "size", "1")
+			.andExpect(jsonPath("$.data.content[*].chatRoomId").value(contains(jobSeek.intValue())))
+			.andExpect(jsonPath("$.data.totalElements").value(2));
+		// 검색어와 같이 쓸 수 있다
+		roomsOf("REQUEST", "keyword", "지퍼").andExpect(jsonPath("$.data.totalElements").value(1));
+		roomsOf("TRADE", "keyword", "지퍼").andExpect(jsonPath("$.data.totalElements").value(0));
+		// 글이 삭제돼도 그 글의 종류로 거른다
+		postModerationService.delete(postId);
+		expectRooms("REQUEST", request);
+
+		roomsOf("UNKNOWN", "page", "1").andExpect(status().isBadRequest());
+	}
+
+	@Test
+	void 안_읽은_대화방_수는_메시지_수가_아니라_방_수이고_떠난_방은_세지_않는다() throws Exception {
+		Long first = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+		Long second = openedId(open(inquirer, "{\"companyId\": " + ownerCompanyId + "}"));
+		// 안내 메시지만 있는 방은 세지 않는다
+		expectUnreadRooms(owner, 0);
+
+		send(inquirer, first, "{\"content\": \"1\"}");
+		send(inquirer, first, "{\"content\": \"2\"}");
+		expectUnreadRooms(owner, 1);
+		send(inquirer, second, "{\"content\": \"3\"}");
+		expectUnreadRooms(owner, 2);
+		// 내가 보낸 메시지와 남의 방은 세지 않는다
+		expectUnreadRooms(inquirer, 0);
+		expectUnreadRooms(stranger, 0);
+
+		messages(owner, first, null);
+		expectUnreadRooms(owner, 1);
+
+		ChatParticipant left = chatParticipantRepository
+			.findByChatRoomIdAndMemberIdAndLeftAtIsNull(second, owner).orElseThrow();
+		left.leaveByWithdrawal(LocalDateTime.now());
+		chatParticipantRepository.save(left);
+		expectUnreadRooms(owner, 0);
+
+		mockMvc.perform(get("/api/v1/chat-rooms/unread-count")).andExpect(status().isUnauthorized());
+	}
+
+	@Test
 	void 내_정보_공개를_켜면_상대에게_내_연락처가_보이고_보낸_값만_바뀐다() throws Exception {
 		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
 		rooms(inquirer)
@@ -408,6 +470,33 @@ class ChatApiTest {
 	private ResultActions open(long memberId, String body) throws Exception {
 		return mockMvc.perform(post("/api/v1/chat-rooms").header(HttpHeaders.AUTHORIZATION, bearer(memberId))
 			.contentType(MediaType.APPLICATION_JSON).content(body));
+	}
+
+	/** 이 종류의 글을 올리고 문의자가 채팅을 시작한다 */
+	private Long openRoomOf(PostType postType) throws Exception {
+		Long id = postRepository.save(Post.builder()
+			.memberId(owner).companyId(ownerCompanyId).postType(postType)
+			.title(postType.name()).content("내용").isContactPublic(true).build()).getPostId();
+		return openedId(open(inquirer, "{\"postId\": " + id + "}"));
+	}
+
+	private ResultActions roomsOf(String service, String param, String value) throws Exception {
+		return mockMvc.perform(get("/api/v1/chat-rooms").param("service", service).param(param, value)
+			.header(HttpHeaders.AUTHORIZATION, bearer(inquirer)));
+	}
+
+	private void expectRooms(String service, Long... roomIds) throws Exception {
+		roomsOf(service, "page", "1")
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.content[*].chatRoomId")
+				.value(contains(Arrays.stream(roomIds).map(Long::intValue).toArray())))
+			.andExpect(jsonPath("$.data.totalElements").value(roomIds.length));
+	}
+
+	private void expectUnreadRooms(long memberId, int count) throws Exception {
+		mockMvc.perform(get("/api/v1/chat-rooms/unread-count").header(HttpHeaders.AUTHORIZATION, bearer(memberId)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.unreadRoomCount").value(count));
 	}
 
 	private Long openedId(ResultActions result) throws Exception {

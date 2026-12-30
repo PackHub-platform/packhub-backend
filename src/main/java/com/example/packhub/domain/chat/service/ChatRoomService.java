@@ -7,6 +7,8 @@ import com.example.packhub.domain.chat.dto.ChatRoomOpenResponse;
 import com.example.packhub.domain.chat.dto.ChatRoomSettingsRequest;
 import com.example.packhub.domain.chat.dto.ChatRoomSettingsResponse;
 import com.example.packhub.domain.chat.dto.ChatRoomSummaryResponse;
+import com.example.packhub.domain.chat.dto.ChatServiceFilter;
+import com.example.packhub.domain.chat.dto.ChatUnreadCountResponse;
 import com.example.packhub.domain.chat.entity.ChatMessage;
 import com.example.packhub.domain.chat.entity.ChatParticipant;
 import com.example.packhub.domain.chat.entity.ChatRoom;
@@ -100,12 +102,22 @@ public class ChatRoomService {
 		return new ChatRoomOpenResponse(room.getChatRoomId(), true);
 	}
 
-	/** 내 채팅방 목록. 마지막 메시지가 최근인 방부터. 검색어는 글 제목·상대 이름·상대 업체명에서 찾는다 */
-	public PostPageResponse<ChatRoomSummaryResponse> getMyRooms(Long memberId, String keyword, int page, int size) {
+	/**
+	 * 내 채팅방 목록. 마지막 메시지가 최근인 방부터. 검색어는 글 제목·상대 이름·상대 업체명에서 찾는다.
+	 * service가 null이면 전체, 아니면 그 서비스에서 시작한 방만 준다.
+	 */
+	public PostPageResponse<ChatRoomSummaryResponse> getMyRooms(Long memberId, String keyword,
+		ChatServiceFilter service, int page, int size) {
 		Page<ChatRoom> rooms = chatRoomRepository.findMyRooms(memberId, PostContentService.likePattern(keyword),
+			service == null ? null : service.getContextType(), service == null ? List.of() : service.getPostTypes(),
 			PageRequest.of(page - 1, size));
 		Map<Long, ChatRoomSummaryResponse> summaries = summarize(memberId, rooms.getContent());
 		return PostPageResponse.of(rooms.map(room -> summaries.get(room.getChatRoomId())));
+	}
+
+	/** 안 읽은 메시지가 있는 내 대화방 수. 목록의 페이지·검색·서비스 거르기와 상관없이 전체를 센다 */
+	public ChatUnreadCountResponse getUnreadCount(Long memberId) {
+		return new ChatUnreadCountResponse(chatParticipantRepository.countUnreadRooms(memberId));
 	}
 
 	/** 채팅방 머리글(상대·대상)과 내 설정, 상대가 읽은 위치 */

@@ -9,6 +9,8 @@ import com.example.packhub.domain.chat.dto.ChatRoomOpenResponse;
 import com.example.packhub.domain.chat.dto.ChatRoomSettingsRequest;
 import com.example.packhub.domain.chat.dto.ChatRoomSettingsResponse;
 import com.example.packhub.domain.chat.dto.ChatRoomSummaryResponse;
+import com.example.packhub.domain.chat.dto.ChatServiceFilter;
+import com.example.packhub.domain.chat.dto.ChatUnreadCountResponse;
 import com.example.packhub.domain.chat.service.ChatMessageService;
 import com.example.packhub.domain.chat.service.ChatRoomService;
 import com.example.packhub.domain.post.dto.PostPageResponse;
@@ -57,15 +59,26 @@ public class ChatRoomController {
 
 	@Operation(summary = "내 채팅방 목록 (12-1)",
 		description = "마지막 메시지가 최근인 방부터 나온다. keyword는 글 제목·상대 이름·상대 업체명에서 찾는다(대화 검색). "
+			+ "service를 보내면 그 서비스에서 시작한 방만 나온다(전체는 보내지 않음, keyword와 같이 쓸 수 있음). "
 			+ "unreadCount는 내가 안 읽은 메시지 수다. 목록의 안 읽은 수를 새로 고치려면 이 API를 주기적으로 다시 부른다. "
 			+ "opponent.name은 상대가 업체를 등록했으면 업체명, 아니면 회원 이름이다. "
 			+ "opponent.phone·email은 상대가 \"내 정보 공개\"를 켰을 때만 나온다.")
 	@GetMapping
 	public ApiResponse<PostPageResponse<ChatRoomSummaryResponse>> getMyRooms(@CurrentMember Long memberId,
 		@Parameter(description = "대화 검색어") @RequestParam(required = false) String keyword,
+		@Parameter(description = "서비스: COMPANY(업체찾기), REQUEST(의뢰하기), OUTSOURCING(외주찾기), JOB(구인구직), TRADE(중고장터)")
+		@RequestParam(required = false) ChatServiceFilter service,
 		@Parameter(description = "페이지, 1부터") @RequestParam(defaultValue = "1") @Min(1) int page,
 		@Parameter(description = "한 페이지 개수, 최대 50") @RequestParam(defaultValue = "20") @Min(1) @Max(50) int size) {
-		return ApiResponse.ok(chatRoomService.getMyRooms(memberId, keyword, page, size));
+		return ApiResponse.ok(chatRoomService.getMyRooms(memberId, keyword, service, page, size));
+	}
+
+	@Operation(summary = "안 읽은 대화방 수 (12-1)",
+		description = "안 읽은 메시지가 하나라도 있는 내 대화방 수다(메시지 수가 아니다). 목록의 페이지·검색·서비스와 상관없이 전체를 센다. "
+			+ "채팅 제목 옆 \"읽지 않음 N\"과 헤더 채팅 아이콘에 쓴다. 새로 고치려면 주기적으로 다시 부른다.")
+	@GetMapping("/unread-count")
+	public ApiResponse<ChatUnreadCountResponse> getUnreadCount(@CurrentMember Long memberId) {
+		return ApiResponse.ok(chatRoomService.getUnreadCount(memberId));
 	}
 
 	@Operation(summary = "채팅방 머리글과 내 설정 (12-2)",
