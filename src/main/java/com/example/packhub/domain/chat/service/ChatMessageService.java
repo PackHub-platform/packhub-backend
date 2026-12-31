@@ -9,7 +9,6 @@ import com.example.packhub.domain.chat.entity.ChatParticipant;
 import com.example.packhub.domain.chat.entity.ChatRoom;
 import com.example.packhub.domain.chat.repository.ChatMessageRepository;
 import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
-import com.example.packhub.domain.chat.repository.ChatRoomRepository;
 import com.example.packhub.domain.file.entity.File;
 import com.example.packhub.domain.file.entity.FilePurpose;
 import com.example.packhub.domain.file.service.FileService;
@@ -26,6 +25,7 @@ import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -39,23 +39,30 @@ import org.springframework.transaction.annotation.Transactional;
 public class ChatMessageService {
 
 	private final ChatRoomService chatRoomService;
-	private final ChatRoomRepository chatRoomRepository;
 	private final ChatParticipantRepository chatParticipantRepository;
 	private final ChatMessageRepository chatMessageRepository;
 	private final FileService fileService;
 	private final FileUsageValidator fileUsageValidator;
 
 	/**
-	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT). 상대가 탈퇴했으면 409 CHAT_OPPONENT_LEFT.
+	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT). 보낼 수 없는 방은 409다:
+	 * 상대가 나갔거나 탈퇴함 CHAT_OPPONENT_LEFT, 내가 차단함 CHAT_OPPONENT_BLOCKED, 상대가 나를 차단함 CHAT_SEND_NOT_ALLOWED.
 	 * 파일은 내가 chat-file 용도로 올린 것만 된다. 보내도 내 읽음 위치는 옮기지 않는다
 	 * (그사이 상대가 보낸, 아직 받지 않은 메시지가 읽음으로 바뀌지 않게).
+	 *
+	 * <p>나가기·탈퇴·차단도 방을 잠그고 바꾼다. 그래서 방을 먼저 잠그고 참여자를 읽어야, 그 뒤에 메시지가 끼지 않는다.
+	 * READ_COMMITTED: 기본값(REPEATABLE READ)에서는 잠금을 기다린 뒤에도 트랜잭션 처음에 본 참여자 상태가 보인다.
 	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ChatMessageResponse send(Long memberId, Long chatRoomId, ChatMessageSendRequest request) {
-		chatRoomService.getParticipant(chatRoomId, memberId);
+		// 번호를 받기 전에 방을 잠가, 같은 방 메시지가 번호 순서대로 커밋되게 한다
+		ChatRoom room = chatRoomService.lockRoom(chatRoomId);
+		ChatParticipant me = chatRoomService.getParticipant(chatRoomId, memberId);
 		String content = request.trimmedContent();
 		if ((content == null) == (request.fileId() == null)) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
 		}
+		validateCanSend(me);
 
 		ChatMessage message;
 		File file = null;
@@ -69,18 +76,26 @@ public class ChatMessageService {
 			message = ChatMessage.file(chatRoomId, memberId, file.getFileId());
 			preview = "파일: " + file.getOriginalName();
 		}
-		// 번호를 받기 전에 방을 잠가, 같은 방 메시지가 번호 순서대로 커밋되게 한다
-		ChatRoom room = chatRoomRepository.findForUpdate(chatRoomId)
-			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
-		// 탈퇴도 방을 잠그고 안내 메시지를 넣으므로, 잠근 뒤에 확인해야 "상대방이 탈퇴했습니다." 뒤에 메시지가 끼지 않는다
-		if (chatParticipantRepository.findByChatRoomId(chatRoomId).stream()
-			.anyMatch(participant -> participant.getLeftAt() != null)) {
-			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
-		}
 		ChatMessage saved = chatMessageRepository.saveAndFlush(message);
 		room.recordMessage(saved.getCreatedAt(), preview);
 		return ChatMessageResponse.of(saved, memberId, file == null ? null
 			: ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey())));
+	}
+
+	private void validateCanSend(ChatParticipant me) {
+		ChatParticipant opponent = chatParticipantRepository.findByChatRoomId(me.getChatRoomId()).stream()
+			.filter(participant -> !participant.getMemberId().equals(me.getMemberId()))
+			.findFirst()
+			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
+		if (opponent.hasLeft()) {
+			throw new BusinessException(ErrorCode.CHAT_OPPONENT_LEFT);
+		}
+		if (me.isBlocking()) {
+			throw new BusinessException(ErrorCode.CHAT_OPPONENT_BLOCKED);
+		}
+		if (opponent.isBlocking()) {
+			throw new BusinessException(ErrorCode.CHAT_SEND_NOT_ALLOWED);
+		}
 	}
 
 	/**

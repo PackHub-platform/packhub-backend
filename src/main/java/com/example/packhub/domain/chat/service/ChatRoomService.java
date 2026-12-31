@@ -19,6 +19,7 @@ import com.example.packhub.domain.company.entity.Company;
 import com.example.packhub.domain.company.entity.CompanyVisibility;
 import com.example.packhub.domain.company.repository.CompanyRepository;
 import com.example.packhub.domain.member.entity.Member;
+import com.example.packhub.domain.member.entity.MemberStatus;
 import com.example.packhub.domain.member.repository.MemberRepository;
 import com.example.packhub.domain.post.dto.PostPageResponse;
 import com.example.packhub.domain.post.entity.Post;
@@ -27,10 +28,12 @@ import com.example.packhub.domain.post.repository.PostRepository;
 import com.example.packhub.domain.post.service.PostContentService;
 import com.example.packhub.global.error.BusinessException;
 import com.example.packhub.global.error.ErrorCode;
+import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import lombok.RequiredArgsConstructor;
@@ -38,6 +41,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -51,6 +55,9 @@ import org.springframework.transaction.annotation.Transactional;
 public class ChatRoomService {
 
 	static final String STARTED_MESSAGE = "대화가 시작되었습니다.";
+	/** 나간 회원이 다시 들어와서 볼 수도 있어 "상대방"이라고 쓰지 않는다 */
+	static final String LEFT_MESSAGE = "참여자가 대화방을 나갔습니다.";
+	static final String REJOINED_MESSAGE = "대화가 다시 시작되었습니다.";
 
 	private final ChatRoomRepository chatRoomRepository;
 	private final ChatParticipantRepository chatParticipantRepository;
@@ -61,12 +68,12 @@ public class ChatRoomService {
 
 	/**
 	 * 채팅하기. 같은 대상에 전에 만든 방이 있으면 그 방을 다시 열고, 없으면 새로 만든다.
-	 * 새 방에는 "대화가 시작되었습니다." 안내 메시지가 하나 들어간다.
+	 * 새 방에는 "대화가 시작되었습니다." 안내 메시지가 하나 들어간다. 내가 나갔던 방이면 다시 들어간다 (예전 대화도 보임).
 	 *
 	 * <p>postId·companyId 중 하나만 보내지 않으면 400 INVALID_INPUT, 숨김·삭제된 글은 404 POST_NOT_FOUND,
 	 * 숨김·삭제된 업체는 404 COMPANY_NOT_FOUND, 내 글·내 업체면 400 CHAT_WITH_SELF_NOT_ALLOWED
 	 */
-	@Transactional
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ChatRoomOpenResponse open(Long memberId, ChatRoomOpenRequest request) {
 		if (!request.hasOneTarget()) {
 			throw new BusinessException(ErrorCode.INVALID_INPUT);
@@ -90,6 +97,7 @@ public class ChatRoomService {
 			throw new BusinessException(ErrorCode.CHAT_WITH_SELF_NOT_ALLOWED);
 		}
 		if (existing.isPresent()) {
+			rejoinIfLeft(existing.get().getChatRoomId(), memberId);
 			return new ChatRoomOpenResponse(existing.get().getChatRoomId(), false);
 		}
 
@@ -97,8 +105,7 @@ public class ChatRoomService {
 			: ChatRoom.forCompany(request.companyId(), memberId));
 		chatParticipantRepository.saveAll(List.of(ChatParticipant.join(room.getChatRoomId(), memberId),
 			ChatParticipant.join(room.getChatRoomId(), ownerId)));
-		ChatMessage started = chatMessageRepository.save(ChatMessage.system(room.getChatRoomId(), STARTED_MESSAGE));
-		room.recordMessage(started.getCreatedAt(), STARTED_MESSAGE);
+		addNotice(room, STARTED_MESSAGE);
 		return new ChatRoomOpenResponse(room.getChatRoomId(), true);
 	}
 
@@ -129,12 +136,78 @@ public class ChatRoomService {
 			ChatRoomSettingsResponse.from(me), opponentLastReadMessageId(chatRoomId, memberId));
 	}
 
-	/** 채팅방 설정 (내 정보 공개, 이 채팅방 알림). 내 설정만 바뀌고 상대 설정은 그대로다 */
-	@Transactional
+	/**
+	 * 채팅방 설정 (내 정보 공개, 이 채팅방 알림). 내 설정만 바뀌고 상대 설정은 그대로다.
+	 * 나가기와 겹치면 나간 뒤에 정보 공개가 다시 켜질 수 있어 방을 먼저 잠근다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ChatRoomSettingsResponse changeSettings(Long memberId, Long chatRoomId, ChatRoomSettingsRequest request) {
+		lockRoom(chatRoomId);
 		ChatParticipant me = getParticipant(chatRoomId, memberId);
 		me.changeSettings(request.isInfoPublic(), request.notificationEnabled());
 		return ChatRoomSettingsResponse.from(me);
+	}
+
+	/**
+	 * 이 방에서 상대를 차단한다. 차단하는 동안 양쪽 모두 메시지를 보낼 수 없고, 상대에게는 차단한 사실을 알리지 않는다.
+	 * 이미 차단했으면 그대로다. 메시지 보내기와 겹치지 않게 방을 먼저 잠근다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void block(Long memberId, Long chatRoomId) {
+		lockRoom(chatRoomId);
+		getParticipant(chatRoomId, memberId).block(LocalDateTime.now());
+	}
+
+	/** 차단을 푼다. 차단하지 않았으면 그대로다 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void unblock(Long memberId, Long chatRoomId) {
+		lockRoom(chatRoomId);
+		getParticipant(chatRoomId, memberId).unblock();
+	}
+
+	/**
+	 * 채팅방 나가기. 방과 대화는 상대를 위해 남고, 내 목록과 안 읽은 수에서만 빠진다. 상대는 더 보낼 수 없다.
+	 * 내가 시작한 방이면 같은 대상에 채팅하기를 다시 눌러 돌아올 수 있다 (차단은 나갔다 와도 유지).
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
+	public void leave(Long memberId, Long chatRoomId) {
+		ChatRoom room = lockRoom(chatRoomId);
+		getParticipant(chatRoomId, memberId).leave(LocalDateTime.now());
+		addNotice(room, LEFT_MESSAGE);
+	}
+
+	/**
+	 * 나갔던 방이면 다시 들어간다. 회원 탈퇴와 같은 순서(회원 → 방)로 잠근다.
+	 * 탈퇴한 회원이 남은 Access Token(최대 30분)으로 방에 되살아나지 않게 회원 상태를 확인한다.
+	 */
+	private void rejoinIfLeft(Long chatRoomId, Long memberId) {
+		if (chatParticipantRepository.existsByChatRoomIdAndMemberIdAndLeftAtIsNull(chatRoomId, memberId)) {
+			return;
+		}
+		Member member = memberRepository.findForUpdateByMemberId(memberId)
+			.orElseThrow(() -> new BusinessException(ErrorCode.MEMBER_NOT_FOUND));
+		if (member.getStatus() == MemberStatus.WITHDRAWN) {
+			throw new BusinessException(ErrorCode.MEMBER_WITHDRAWN);
+		}
+		ChatRoom room = lockRoom(chatRoomId);
+		// 동시에 두 번 눌렀으면 앞 요청이 이미 들어갔을 수 있다
+		chatParticipantRepository.findByChatRoomIdAndMemberIdAndLeftAtIsNotNull(chatRoomId, memberId)
+			.ifPresent(me -> {
+				me.rejoin();
+				addNotice(room, REJOINED_MESSAGE);
+			});
+	}
+
+	/** 안내(SYSTEM) 메시지를 넣고 목록의 마지막 메시지도 바꾼다. 이미 있는 방이면 먼저 잠그고 부른다 */
+	private void addNotice(ChatRoom room, String text) {
+		ChatMessage notice = chatMessageRepository.save(ChatMessage.system(room.getChatRoomId(), text));
+		room.recordMessage(notice.getCreatedAt(), text);
+	}
+
+	/** 메시지 보내기·설정 변경·차단·나가기는 모두 이 잠금을 먼저 잡아 한 방에서 차례대로 처리한다 */
+	ChatRoom lockRoom(Long chatRoomId) {
+		return chatRoomRepository.findForUpdate(chatRoomId)
+			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
 	}
 
 	/** 이 방에 참여 중인 나. 없는 방이거나 내가 참여하지 않은 방이면 404 CHAT_ROOM_NOT_FOUND */
@@ -170,7 +243,12 @@ public class ChatRoomService {
 			return Map.of();
 		}
 		List<Long> roomIds = rooms.stream().map(ChatRoom::getChatRoomId).toList();
-		Map<Long, ChatParticipant> opponents = chatParticipantRepository.findByChatRoomIdIn(roomIds).stream()
+		List<ChatParticipant> participants = chatParticipantRepository.findByChatRoomIdIn(roomIds);
+		Set<Long> blockedRoomIds = participants.stream()
+			.filter(participant -> participant.getMemberId().equals(memberId) && participant.isBlocking())
+			.map(ChatParticipant::getChatRoomId)
+			.collect(Collectors.toSet());
+		Map<Long, ChatParticipant> opponents = participants.stream()
 			.filter(participant -> !participant.getMemberId().equals(memberId))
 			.collect(Collectors.toMap(ChatParticipant::getChatRoomId, Function.identity(), (a, b) -> a));
 		List<Long> opponentIds = opponents.values().stream().map(ChatParticipant::getMemberId).distinct().toList();
@@ -201,7 +279,7 @@ public class ChatRoomService {
 				post == null || post.getDeletedAt() != null ? null : post.getTitle(),
 				room.getCompanyId(), contextCompany == null ? null : contextCompany.getName(), opponentResponse,
 				room.getLastMessagePreview(), room.getLastMessageAt(),
-				unread.getOrDefault(room.getChatRoomId(), 0L));
+				unread.getOrDefault(room.getChatRoomId(), 0L), blockedRoomIds.contains(room.getChatRoomId()));
 		}));
 	}
 }
