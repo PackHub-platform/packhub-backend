@@ -10,7 +10,8 @@ import com.example.packhub.domain.member.entity.MemberStatus;
  * 연락처·이메일은 상대가 채팅방 설정에서 "내 정보 공개"를 켰을 때만 나오고, 껐으면 null이다.
  *
  * @param companyId 상대의 업체. 업체가 없으면 null
- * @param withdrawn 상대가 탈퇴했으면 true. 이름은 "탈퇴한 회원"이고 메시지를 보낼 수 없다
+ * @param left      상대가 방을 나갔거나 탈퇴했으면 true. 메시지를 보낼 수 없다
+ * @param withdrawn 상대가 탈퇴했으면 true. 이름은 "탈퇴한 회원"이다
  */
 public record ChatOpponentResponse(
 	Long memberId,
@@ -19,6 +20,7 @@ public record ChatOpponentResponse(
 	boolean isInfoPublic,
 	String phone,
 	String email,
+	boolean left,
 	boolean withdrawn
 ) {
 
@@ -27,9 +29,10 @@ public record ChatOpponentResponse(
 		Long companyId = company != null ? company.getCompanyId() : null;
 		boolean withdrawn = member.getStatus() == MemberStatus.WITHDRAWN;
 		if (!participant.isInfoPublic() || withdrawn) {
-			return new ChatOpponentResponse(member.getMemberId(), name, companyId, false, null, null, withdrawn);
+			return new ChatOpponentResponse(member.getMemberId(), name, companyId, false, null, null,
+				participant.hasLeft(), withdrawn);
 		}
 		return new ChatOpponentResponse(member.getMemberId(), name, companyId, true, member.getPhone(),
-			member.getEmail(), false);
+			member.getEmail(), participant.hasLeft(), false);
 	}
 }
