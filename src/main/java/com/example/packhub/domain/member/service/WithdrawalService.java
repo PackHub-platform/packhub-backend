@@ -7,6 +7,7 @@ import com.example.packhub.domain.chat.entity.ChatRoom;
 import com.example.packhub.domain.chat.repository.ChatMessageRepository;
 import com.example.packhub.domain.chat.repository.ChatParticipantRepository;
 import com.example.packhub.domain.chat.repository.ChatRoomRepository;
+import com.example.packhub.domain.chat.service.ChatPushService;
 import com.example.packhub.domain.company.service.CompanyService;
 import com.example.packhub.domain.member.dto.WithdrawalRequest;
 import com.example.packhub.domain.member.entity.Member;
@@ -59,6 +60,7 @@ public class WithdrawalService {
 	private final ChatParticipantRepository chatParticipantRepository;
 	private final ChatRoomRepository chatRoomRepository;
 	private final ChatMessageRepository chatMessageRepository;
+	private final ChatPushService chatPushService;
 	private final MemberStatusHistoryRepository memberStatusHistoryRepository;
 	private final MemberAdminMemoRepository memberAdminMemoRepository;
 
@@ -121,6 +123,7 @@ public class WithdrawalService {
 			ChatMessage notice = chatMessageRepository.save(ChatMessage.system(room.getChatRoomId(),
 				OPPONENT_LEFT_MESSAGE));
 			room.recordMessage(notice.getCreatedAt(), OPPONENT_LEFT_MESSAGE);
+			chatPushService.pushMessage(notice, null);
 		}
 	}
 }

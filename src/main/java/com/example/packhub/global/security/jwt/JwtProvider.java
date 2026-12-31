@@ -7,6 +7,7 @@ import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.Date;
 import javax.crypto.SecretKey;
 import org.springframework.stereotype.Component;
@@ -47,12 +48,21 @@ public class JwtProvider {
 	 * @throws JwtException        위조됐거나 형식이 잘못된 토큰
 	 */
 	public LoginMember parse(String token) {
-		Claims claims = Jwts.parser()
+		Claims claims = verify(token);
+		return new LoginMember(Long.valueOf(claims.getSubject()), claims.get(ROLE_CLAIM, String.class));
+	}
+
+	/** 만료 시각. 검증과 예외는 parse와 같다 */
+	public Instant getExpiration(String token) {
+		return verify(token).getExpiration().toInstant();
+	}
+
+	private Claims verify(String token) {
+		return Jwts.parser()
 			.verifyWith(key)
 			.build()
 			.parseSignedClaims(token)
 			.getPayload();
-		return new LoginMember(Long.valueOf(claims.getSubject()), claims.get(ROLE_CLAIM, String.class));
 	}
 
 	public long getAccessTokenValiditySeconds() {

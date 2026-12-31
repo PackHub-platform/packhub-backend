@@ -29,9 +29,9 @@ import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * 메시지 보내기·받기 (12-4). 지금은 폴링 방식이다.
- * 프론트가 마지막으로 받은 메시지 번호를 after로 주기적으로 보내면 그 뒤 메시지만 돌려준다.
- * 나중에 웹소켓으로 바꿔도 보내기 API와 메시지 모양(ChatMessageResponse)은 그대로 둔다.
+ * 메시지 보내기·받기 (12-4). 새 메시지와 읽음은 웹소켓으로 바로 알린다 (ChatPushService).
+ * 프론트는 알림을 받거나 다시 연결했을 때, 마지막으로 받은 메시지 번호를 after로 보내 그 뒤 메시지를 받는다.
+ * 메시지의 원본은 DB다. 웹소켓 알림을 놓쳐도 이 목록으로 빠짐없이 받는다.
  */
 @Service
 @RequiredArgsConstructor
@@ -43,6 +43,7 @@ public class ChatMessageService {
 	private final ChatMessageRepository chatMessageRepository;
 	private final FileService fileService;
 	private final FileUsageValidator fileUsageValidator;
+	private final ChatPushService chatPushService;
 
 	/**
 	 * 메시지 보내기. content와 fileId 중 하나만 보낸다 (아니면 400 INVALID_INPUT). 보낼 수 없는 방은 409다:
@@ -78,8 +79,10 @@ public class ChatMessageService {
 		}
 		ChatMessage saved = chatMessageRepository.saveAndFlush(message);
 		room.recordMessage(saved.getCreatedAt(), preview);
-		return ChatMessageResponse.of(saved, memberId, file == null ? null
-			: ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey())));
+		ChatFileResponse fileResponse = file == null ? null
+			: ChatFileResponse.of(file, fileService.viewUrl(file.getStorageKey()));
+		chatPushService.pushMessage(saved, fileResponse);
+		return ChatMessageResponse.of(saved, memberId, fileResponse);
 	}
 
 	private void validateCanSend(ChatParticipant me) {
@@ -105,7 +108,7 @@ public class ChatMessageService {
 	 *   <li>before만: 그 번호 앞의 지난 메시지 (위로 스크롤)</li>
 	 *   <li>둘 다 없음: 가장 최근 메시지 (방에 처음 들어왔을 때)</li>
 	 * </ul>
-	 * 받은 메시지 중 가장 뒤 번호까지 내가 읽은 것으로 바꾼다. after·before를 같이 보내면 400 INVALID_INPUT.
+	 * 받은 메시지 중 가장 뒤 번호까지 내가 읽은 것으로 바꾸고, 새로 읽었으면 상대에게 알린다. after·before를 같이 보내면 400 INVALID_INPUT.
 	 */
 	public ChatMessageListResponse getMessages(Long memberId, Long chatRoomId, Long after, Long before, int size) {
 		ChatParticipant me = chatRoomService.getParticipant(chatRoomId, memberId);
@@ -125,8 +128,10 @@ public class ChatMessageService {
 			Collections.reverse(messages);
 		}
 		if (!messages.isEmpty()) {
-			chatParticipantRepository.readUpTo(me.getChatParticipantId(),
-				messages.get(messages.size() - 1).getChatMessageId());
+			Long lastMessageId = messages.get(messages.size() - 1).getChatMessageId();
+			if (chatParticipantRepository.readUpTo(me.getChatParticipantId(), lastMessageId) > 0) {
+				chatPushService.pushRead(chatRoomId, memberId, lastMessageId);
+			}
 		}
 
 		Map<Long, ChatFileResponse> files = findFiles(messages);

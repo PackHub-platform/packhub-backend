@@ -65,6 +65,7 @@ public class ChatRoomService {
 	private final PostRepository postRepository;
 	private final CompanyRepository companyRepository;
 	private final MemberRepository memberRepository;
+	private final ChatPushService chatPushService;
 
 	/**
 	 * 채팅하기. 같은 대상에 전에 만든 방이 있으면 그 방을 다시 열고, 없으면 새로 만든다.
@@ -202,6 +203,7 @@ public class ChatRoomService {
 	private void addNotice(ChatRoom room, String text) {
 		ChatMessage notice = chatMessageRepository.save(ChatMessage.system(room.getChatRoomId(), text));
 		room.recordMessage(notice.getCreatedAt(), text);
+		chatPushService.pushMessage(notice, null);
 	}
 
 	/** 메시지 보내기·설정 변경·차단·나가기는 모두 이 잠금을 먼저 잡아 한 방에서 차례대로 처리한다 */
