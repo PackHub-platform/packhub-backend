@@ -619,6 +619,34 @@ class ChatApiTest {
 		messages(owner, roomId, null).andExpect(jsonPath("$.data.messages.length()").value(1));
 	}
 
+	@Test
+	void 정보_공개_설정이_기다리는_사이_나가면_공개가_다시_켜지지_않는다() throws Exception {
+		Long roomId = openedId(open(inquirer, "{\"postId\": " + postId + "}"));
+
+		CompletableFuture<Integer> changing = new TransactionTemplate(transactionManager).execute(tx -> {
+			chatRoomRepository.findForUpdate(roomId).orElseThrow();
+			CompletableFuture<Integer> request = CompletableFuture.supplyAsync(() -> {
+				try {
+					return mockMvc.perform(patch("/api/v1/chat-rooms/{id}/settings", roomId)
+						.header(HttpHeaders.AUTHORIZATION, bearer(inquirer)).contentType(MediaType.APPLICATION_JSON)
+						.content("{\"isInfoPublic\": true}")).andReturn().getResponse().getStatus();
+				} catch (Exception e) {
+					throw new IllegalStateException(e);
+				}
+			});
+			awaitLockWait();
+			chatRoomService.leave(inquirer, roomId);
+			return request;
+		});
+
+		assertThat(changing.get(30, TimeUnit.SECONDS)).isEqualTo(404);
+		room(owner, roomId).andExpect(status().isOk())
+			.andExpect(jsonPath("$.data.room.opponent.left").value(true))
+			.andExpect(jsonPath("$.data.room.opponent.isInfoPublic").value(false))
+			.andExpect(jsonPath("$.data.room.opponent.phone").value(nullValue()))
+			.andExpect(jsonPath("$.data.room.opponent.email").value(nullValue()));
+	}
+
 	// ---------- 도우미 ----------
 
 	private ResultActions block(long memberId, long roomId) throws Exception {

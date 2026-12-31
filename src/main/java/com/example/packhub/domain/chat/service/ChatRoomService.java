@@ -136,9 +136,13 @@ public class ChatRoomService {
 			ChatRoomSettingsResponse.from(me), opponentLastReadMessageId(chatRoomId, memberId));
 	}
 
-	/** 채팅방 설정 (내 정보 공개, 이 채팅방 알림). 내 설정만 바뀌고 상대 설정은 그대로다 */
-	@Transactional
+	/**
+	 * 채팅방 설정 (내 정보 공개, 이 채팅방 알림). 내 설정만 바뀌고 상대 설정은 그대로다.
+	 * 나가기와 겹치면 나간 뒤에 정보 공개가 다시 켜질 수 있어 방을 먼저 잠근다.
+	 */
+	@Transactional(isolation = Isolation.READ_COMMITTED)
 	public ChatRoomSettingsResponse changeSettings(Long memberId, Long chatRoomId, ChatRoomSettingsRequest request) {
+		lockRoom(chatRoomId);
 		ChatParticipant me = getParticipant(chatRoomId, memberId);
 		me.changeSettings(request.isInfoPublic(), request.notificationEnabled());
 		return ChatRoomSettingsResponse.from(me);
@@ -200,7 +204,7 @@ public class ChatRoomService {
 		room.recordMessage(notice.getCreatedAt(), text);
 	}
 
-	/** 메시지 보내기·차단·나가기는 모두 이 잠금을 먼저 잡아 한 방에서 차례대로 처리한다 */
+	/** 메시지 보내기·설정 변경·차단·나가기는 모두 이 잠금을 먼저 잡아 한 방에서 차례대로 처리한다 */
 	ChatRoom lockRoom(Long chatRoomId) {
 		return chatRoomRepository.findForUpdate(chatRoomId)
 			.orElseThrow(() -> new BusinessException(ErrorCode.CHAT_ROOM_NOT_FOUND));
