@@ -22,6 +22,7 @@ dependencies {
 	implementation 'org.springframework.boot:spring-boot-starter-webmvc'
 	implementation 'org.springframework.boot:spring-boot-starter-actuator'
 	implementation 'org.springframework.boot:spring-boot-starter-validation'
+	implementation 'org.springframework.boot:spring-boot-starter-websocket'
 	implementation 'org.springdoc:springdoc-openapi-starter-webmvc-ui:3.0.0'
 	implementation 'org.springframework.boot:spring-boot-starter-flyway'
 	implementation 'org.flywaydb:flyway-mysql'
@@ -48,4 +49,7 @@ dependencies {
 
 tasks.named('test') {
 	useJUnitPlatform()
+	// 로컬 .env의 메일 계정으로 진짜 메일이 나가지 않게 비운다 (환경 변수가 .env보다 우선)
+	environment 'MAIL_USERNAME', ''
+	environment 'MAIL_PASSWORD', ''
 }

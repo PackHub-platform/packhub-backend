@@ -6,7 +6,7 @@ import java.time.LocalDateTime;
 import java.util.Objects;
 
 /**
- * 메시지 하나. 폴링으로 받을 때도, 보낸 직후 응답도, 나중에 웹소켓으로 받을 때도 이 모양이다.
+ * 메시지 하나. 목록으로 받을 때도, 보낸 직후 응답도, 웹소켓으로 받을 때도 이 모양이다.
  *
  * @param senderId 보낸 회원. 안내(SYSTEM) 메시지는 null
  * @param mine     내가 보낸 메시지면 true

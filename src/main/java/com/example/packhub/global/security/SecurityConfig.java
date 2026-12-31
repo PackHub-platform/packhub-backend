@@ -3,6 +3,7 @@ package com.example.packhub.global.security;
 import com.example.packhub.global.security.jwt.JwtAuthenticationFilter;
 import com.example.packhub.global.security.jwt.JwtProperties;
 import com.example.packhub.global.security.jwt.JwtProvider;
+import com.example.packhub.global.websocket.WebSocketConfig;
 import java.util.List;
 import lombok.RequiredArgsConstructor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -75,6 +76,8 @@ public class SecurityConfig {
 				.requestMatchers(PUBLIC_PATHS).permitAll()
 				// 업체 조회(GET)는 공개지만 내 업체 조회는 로그인이 필요하다
 				.requestMatchers("/api/v1/companies/me").authenticated()
+				// 웹소켓 연결 요청에는 토큰을 못 붙인다. 연결된 뒤 STOMP CONNECT에서 확인한다 (StompAuthInterceptor)
+				.requestMatchers(HttpMethod.GET, WebSocketConfig.ENDPOINT).permitAll()
 				.requestMatchers(HttpMethod.GET, PUBLIC_GET_PATHS).permitAll()
 				.requestMatchers("/api/v1/admin/**").hasRole("ADMIN")
 				.anyRequest().authenticated())
